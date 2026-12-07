@@ -4,6 +4,7 @@
 
 - Dock: Left/Right scrolls the apps without wrapping. Up enters the top-right controls, starting with Art Mode or the last selected control. Left/Right moves between Art Mode, All apps and Settings. Down or Back returns to the selected app. The clock is at the top left.
 - List: Up/Down scrolls the apps without wrapping. Right enters the bottom-right controls, aligned with the clock above. Up/Down moves between Art Mode, All apps and Settings. Left or Back returns to the selected app. The list fades at both ends as it scrolls.
+- Grid: one vertical-scrolling view. Recently watched cards, newest first, sit above the Home apps in rows of seven. Left/Right moves within a row without wrapping. Up/Down moves between rows, scrolls so the focused row stays visible, crosses into the Recently watched cards and, from the top row, enters the top-right controls. Down or Back returns from the controls. OK on a card or tile launches that app. When nothing has been launched yet, the Recently watched row is hidden and Up from the first app row goes straight to the controls. Recently watched lists the last apps you launched (up to four shown, six kept), not individual shows: the TV gives a launcher no way to open a specific title inside another app, so a card reopens the app and it resumes where it left off if it supports that.
 - OK opens the selected item. Focus alone never launches an app.
 - Icons-only apps and controls reveal their names when focused. App presentation and control presentation are independent.
 - Back from the app list or Dock opens a choice to stay or open Samsung Home.
@@ -17,7 +18,7 @@ Settings opens a grouped overview: Background, Layout, Typography, Focus, Apps o
 | Group | Choices |
 | --- | --- |
 | Background | Photo, Light, Dark; Wallpaper and Rotation when Photo is active |
-| Layout | List or Dock; independent Text, Icons or Both choices for apps and Home controls |
+| Layout | List, Dock or Grid; App tile style (Glass or App colour); independent Text, Icons or Both choices for apps and Home controls |
 | Typography | Manrope, Neue Montreal, Mori, Pangram Sans, Geist and Newsreader, when available |
 | Focus | Type or Glass; Soft, Frost or Clear tint material |
 | Apps on Home | Membership and arrangement editor |
@@ -30,6 +31,10 @@ Material applies to a photographic Dock, or Glass focus on a photographic List. 
 A font or photo change applies only after its resources are ready and storage succeeds. A load or storage failure keeps the previous appearance and checkmark, with a Try again action. Back cancels a pending change, leaves the group and keeps completed changes. Late load callbacks cannot apply a cancelled choice. There is no Save button. Returning to a group restores its last choice focus; returning to Settings restores its category focus. Rotation is nested within Background, and Back returns to its Rotation row.
 
 The selected font applies to Home app names, the clock and Home controls, including Newsreader. Settings, All apps, the Home editor and status text retain Manrope. The preview shows the committed Home appearance and its clock continues to update. Pangram faces are available in Nathan's private build when the local files are present; their binaries are not included in the public source. An unavailable optional face is omitted. If the baseline font is slow or missing, Home remains usable with a local fallback and can recover when the font loads.
+
+## App tile style
+
+Settings → Layout → App tile style chooses Glass (a translucent plate with the app mark, the default) or App colour (a solid-to-darker gradient in the app's brand colour, with the mark and name). The choice applies live and is saved with the other appearance choices. Brand colours come from a small table of approximate colours in `app/main.js` (`BRAND_COLOURS`); no brand artwork is bundled. An app with no entry, such as one you added yourself, gets a neutral muted colour derived from its id. The style applies to Grid tiles and Recently watched cards; Dock and List keep their existing plates and ignore it. Neither style uses live blur.
 
 ## Streaming apps
 
@@ -74,7 +79,7 @@ Selecting a source, opening Samsung’s viewer, seeing the expected HDMI picture
 
 ## Preferences and wallpaper
 
-The launcher stores appearance, Home order, recently removed apps, the last launched Home app, wallpaper and rotation locally. List and Dock share these preferences. The existing `cleanframe.home.v1` key is retained, with a fallback read from `cleanframe.shore.v1`. Legacy List maps to Dark + List + Type; Glass Dock and Glass Grid map to Photo + Dock + Glass. App order, wallpaper, rotation and the last Home app are preserved.
+The launcher stores appearance (including layout and App tile style), Home order, recently removed apps, the apps most recently launched (Recently watched, up to six), the last launched Home app, wallpaper and rotation locally. List and Dock share these preferences. The existing `cleanframe.home.v1` key is retained, with a fallback read from `cleanframe.shore.v1`. Legacy List maps to Dark + List + Type; Glass Dock and Glass Grid map to Photo + Dock + Glass. App order, wallpaper, rotation and the last Home app are preserved.
 
 The gallery contains 15 bundled wallpapers. Settings → Background → Wallpaper keeps the two-pane Settings frame. Up/Down browses a vertical thumbnail list without wrapping; the right-hand Home preview shows the candidate while the surrounding Settings backdrop stays on the applied photo. OK applies the focused photo and stays in Wallpaper. The tick marks the applied photo and preview status distinguishes unsaved browsing. Back restores the latest applied photo, cancels pending loading and returns to Background’s Wallpaper row. Photo and material assets change as one complete bundle; a failed load restores the applied preview and offers retry. Preview loading waits briefly for remote focus to settle. OK during loading queues application for that photo; another browse move or Back cancels it. Browsing never saves, and repeated OK on the applied photo does not write again.
 
@@ -96,3 +101,7 @@ Both layouts show the TV's local time in 12-hour format, without AM/PM or second
 Photographic materials and blurred panel backgrounds are generated before packaging and stay aligned with the full-screen image. Photo colour and contrast metadata are also prepared offline. Navigation does not sample image pixels, run an optics engine or apply live backdrop blur. Flat backgrounds use matching light or dark panel colours. Focus feedback uses transforms and opacity; reduced motion removes animated scaling and movement while retaining opacity feedback.
 
 Hidden prelaunch can install a fully loaded wallpaper bundle without waiting for an animation frame. A valid loaded image remains usable if detached-image decoding rejects. A failed startup bundle retries when the launcher becomes visible; an active wallpaper preview keeps its candidate. Font recovery clears fallback measurements and cached markup. This readiness fallback uses a completed load and nonzero image dimensions; it does not prove a TV has painted the image, and an accepted bundle is not automatically decoded again on return. These paths have browser regression coverage; physical cold-boot behaviour still needs owner observation.
+
+## Saved preference format
+
+Saved preferences move to `version: 3`. New fields are `look.tiles` (`glass` or `color`, default `glass`) and `watched` (an ordered list of app ids, newest first, at most six). Saved data without them loads with `glass` and an empty Recently watched row. A saved Home written by the previous app version (`version: 2`) is switched to the Grid layout once, on first start; its apps, order, wallpaper and other choices are unchanged, and a later layout choice is kept. Older saves with no version number keep their stored layout.

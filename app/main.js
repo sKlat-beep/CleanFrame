@@ -4,11 +4,12 @@
 
   /* ---------- Bundled data ---------- */
   var ASSETS = 'assets/', ICONS = ASSETS + 'icons/', WP = ASSETS + 'wallpapers/';
-  var CAP = 30, SCRIM_Y = 560;
+  var CAP = 30, WATCHED_MAX = 6, SCRIM_Y = 560;
   var DOCK_MODES = { both: { tw: 288, th: 200, pitch: 296 }, text: { tw: 288, th: 104, pitch: 296 }, icons: { tw: 176, th: 144, pitch: 184 } };
   var GRID_ROW = 240, GRID_COL = 344, COLS = 5;
   var ED_ROW = 80, ED_SEP = 56, ED_VIEW = 752;
   var PH_TOP = 220, PH_PITCH = 128, PH_FULL = 5, PH_HEIGHT = 944, PH_COMPACT_TOP = 144, PH_COMPACT_PITCH = 88, PH_COMPACT_VISIBLE = 9;
+  var GH = { X: 40, CW: 400, CH: 240, CGAP: 24, RW_Y: 70, TS: 218, TP: 242, COLS: 7, VIEW_H: 930, SHOW: 4 };
   var WALL_VISIBLE = 6, WALL_ROW = 92, WALL_DELAY = 200;
   var KEYS = { 37: 'left', 38: 'up', 39: 'right', 40: 'down', 13: 'ok', 27: 'back', 8: 'back', 10009: 'back', 461: 'back' };
   var FULL = 'Home holds up to ' + CAP + ' apps. Remove one first.', LAST = 'Home needs one app';
@@ -24,6 +25,10 @@
     { id: 'sbs', name: 'SBS On Demand', mark: true, appId: 'OyE7OuxlUi.SBSOnDemand' },
     { id: 'applemusic', name: 'Apple Music', mark: true, appId: 'org.tizen.apple.apple-music' }
   ];
+  /* Approximate brand colours only, for the App colour tile style. No artwork. Apps without an entry
+     get a neutral colour derived from their id, never a guessed brand. */
+  var BRAND_COLOURS = { stremio: '#6a4fd1', netflix: '#d1111b', disneyplus: '#12308f', youtube: '#d11a1a', appletv: '#1b1c1f', primevideo: '#0a6ea3',
+    abciview: '#0a8f6a', sbs: '#c4162a', applemusic: '#e8283f', hbomax: '#3d1a9e', spotify: '#1db954', tubi: '#5a2ad6' };
   var PRIMARY = PRIMARY_APPS.map(function (a) { return a.id; }), APPS = PRIMARY_APPS.slice(), ALPHA = [];
   var WALLS = window.CleanFrameWallpapers || [{ id: 'misty', name: 'Misty coast', tone: 'light', ut: { tr: 'mist', br: 'mist' }, frostVeil: .20 }];
   var ADAPTIVE_INK = window.CleanFrameAdaptiveInk || {};
@@ -44,9 +49,9 @@
     newsreader: { name: 'Newsreader', family: 'Study Newsreader', display: 400, ui: 400, clock: 400 }
   };
   var PRIVATE_FONTS = window.CleanFramePrivateFontIDs || [], fontMetrics = {}, unavailableFonts = {}, widthCache = {}, fontRevision = 0, fontsReady = false;
-  var LOOK_VALUES = { bg: ['dark', 'light', 'photo'], layout: ['list', 'dock'], apps: ['icons', 'both', 'text'], font: Object.keys(FONTS).filter(function (id) { return id === 'manrope' || PRIVATE_FONTS.indexOf(id) >= 0; }), controls: ['icons', 'both', 'text'], focus: ['type', 'glass'], material: ['soft', 'frost', 'tint'] };
-  var LOOK_NAMES = { bg: 'Background', layout: 'Layout', apps: 'Apps', font: 'Font', controls: 'Home controls', focus: 'Focus', material: 'Material' };
-  var VALUE_NAMES = { dark: 'Dark', light: 'Light', photo: 'Photo', list: 'List', dock: 'Dock', type: 'Type', glass: 'Glass', soft: 'Soft', frost: 'Frost', tint: 'Clear tint', icons: 'Icons', both: 'Icons and text', text: 'Text' };
+  var LOOK_VALUES = { bg: ['dark', 'light', 'photo'], layout: ['list', 'dock', 'grid'], tiles: ['glass', 'color'], apps: ['icons', 'both', 'text'], font: Object.keys(FONTS).filter(function (id) { return id === 'manrope' || PRIVATE_FONTS.indexOf(id) >= 0; }), controls: ['icons', 'both', 'text'], focus: ['type', 'glass'], material: ['soft', 'frost', 'tint'] };
+  var LOOK_NAMES = { bg: 'Background', layout: 'Layout', tiles: 'App tile style', apps: 'Apps', font: 'Font', controls: 'Home controls', focus: 'Focus', material: 'Material' };
+  var VALUE_NAMES = { dark: 'Dark', light: 'Light', photo: 'Photo', list: 'List', dock: 'Dock', grid: 'Grid', color: 'App colour', type: 'Type', glass: 'Glass', soft: 'Soft', frost: 'Frost', tint: 'Clear tint', icons: 'Icons', both: 'Icons and text', text: 'Text' };
   var UTIL = { art: ['Art Mode', 'art'], apps: ['All apps', 'apps'], arrange: ['Arrange', 'arrange'], settings: ['Settings', 'settings'] };
   var MSG = {
     leave: { title: 'Leave Home?', line: 'Open Samsung Home?', note: '', actions: [['stay', 'Stay'], ['samsung', 'Samsung Home']] }
@@ -79,13 +84,13 @@
     wallShown: null, wallPending: null, wallError: null,
     shown: null, pending: null, lookError: null, bundleKey: null, previewBundle: null, reflow: false, fontSwitch: false
   };
-  var scroll = { first: 0, off: 0, photo: 0, photoArrange: 0 };
+  var scroll = { first: 0, off: 0, photo: 0, photoArrange: 0, grid: 0 };
   function pick(v, list, fallback) {
     v = String(v || '').toLowerCase();
     for (var i = 0; i < list.length; i++) if (list[i].toLowerCase() === v) return list[i];
     return fallback;
   }
-  function lookOf(c) { return { bg: c.bg, wall: c.wall, layout: c.layout, apps: c.apps, font: c.font, controls: c.controls, focus: c.focus, material: c.material }; }
+  function lookOf(c) { return { bg: c.bg, wall: c.wall, layout: c.layout, tiles: c.tiles, apps: c.apps, font: c.font, controls: c.controls, focus: c.focus, material: c.material }; }
   function materialApplies(c) { c = c || S.c; return c.bg === 'photo' && (c.layout === 'dock' || c.focus === 'glass'); }
 
   /* ---------- Helpers ---------- */
@@ -136,6 +141,20 @@
     probeMark(id);
     return '<span class="mark' + (markProbes[id] === 'bad' ? ' is-bad' : '') + '" data-mark="' + id + '" style="width:' + w + 'px;height:' + h + 'px">'
       + (maskSupport ? '<span class="mk" style="' + st + ';-webkit-mask-image:url(' + ICONS + id + '.svg);mask-image:url(' + ICONS + id + '.svg)"></span>' : '<img alt="" src="' + ICONS + id + '.svg" style="' + st + '">') + '</span>';
+  }
+  function shade(hex, f) {
+    var n = parseInt(hex.slice(1), 16), r = n >> 16 & 255, g = n >> 8 & 255, b = n & 255;
+    return 'rgb(' + Math.round(r * f) + ',' + Math.round(g * f) + ',' + Math.round(b * f) + ')';
+  }
+  function tileColours(a) {
+    var key = a.brand || a.id, hex = BRAND_COLOURS[key], n = 0, i, lum;
+    if (hex) {
+      lum = [1, 3, 5].map(function (k) { var v = parseInt(hex.slice(k, k + 2), 16) / 255; return v <= .04045 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); });
+      lum = .2126 * lum[0] + .7152 * lum[1] + .0722 * lum[2];
+      return { from: hex, to: shade(hex, .6), ink: 1.05 / (lum + .05) >= (lum + .05) / .055 ? '#ffffff' : '#0d0f0e' };
+    }
+    for (i = 0; i < a.id.length; i++) n = (n * 31 + a.id.charCodeAt(i)) % 360;
+    return { from: 'hsl(' + n + ',14%,36%)', to: 'hsl(' + n + ',14%,22%)', ink: '#ffffff' };
   }
   function appMark(a, w, h, size) {
     if (a.mark && (maskSupport || S.c.bg !== 'light')) return markHtml(a.brand || a.id, w, h, size);
@@ -328,7 +347,7 @@
   }
   function clean(saved) {
     var s = saved && typeof saved === 'object' ? saved : {}, modern = s.look && typeof s.look === 'object' ? s.look : s;
-    var legacyList = s.theme === 'list', h = [], recent = [], records = Array.isArray(s.appRecords) ? s.appRecords : [];
+    var legacyList = s.theme === 'list', h = [], recent = [], watched = [], gridUpgrade = s.version === 2, records = Array.isArray(s.appRecords) ? s.appRecords : [];
     records.slice(0, 256).forEach(function (a) {
       if (!a || !safeId(a.id) || !safeId(a.appId) || typeof a.name !== 'string' || !a.name.trim() || app(a.id)) return;
       APPS.push({ id: a.id, appId: a.appId, name: a.name.slice(0, 160), brand: ['hbomax', 'spotify', 'tubi'].indexOf(a.brand) >= 0 ? a.brand : '', mark: ['hbomax', 'spotify', 'tubi'].indexOf(a.brand) >= 0, icon: safeIcon(a.icon) });
@@ -340,8 +359,10 @@
     });
     if (!h.length) h = PRIMARY.slice();
     (Array.isArray(s.recent) ? s.recent : []).forEach(function (id) { if (safeId(id) && app(id) && h.indexOf(id) < 0 && recent.indexOf(id) < 0 && recent.length < 5) recent.push(id); });
+    (Array.isArray(s.watched) ? s.watched : []).forEach(function (id) { if (safeId(id) && app(id) && watched.indexOf(id) < 0 && watched.length < WATCHED_MAX) watched.push(id); });
     return {
-      bg: pick(modern.bg, LOOK_VALUES.bg, legacyList ? 'dark' : 'photo'), layout: pick(modern.layout, LOOK_VALUES.layout, legacyList ? 'list' : 'dock'),
+      bg: pick(modern.bg, LOOK_VALUES.bg, legacyList ? 'dark' : 'photo'), layout: gridUpgrade ? 'grid' : pick(modern.layout, LOOK_VALUES.layout, legacyList ? 'list' : 'dock'),
+      tiles: pick(modern.tiles, LOOK_VALUES.tiles, 'glass'), watched: watched,
       apps: pick(modern.apps, LOOK_VALUES.apps, legacyList ? 'text' : 'both'), controls: pick(modern.controls, LOOK_VALUES.controls, 'both'),
       focus: pick(modern.focus, LOOK_VALUES.focus, legacyList ? 'type' : 'glass'), material: pick(modern.material, LOOK_VALUES.material, 'soft'),
       font: pick(modern.font, LOOK_VALUES.font, 'manrope'), wall: wall(modern.wall || s.wallpaper) ? modern.wall || s.wallpaper : WALLS[0].id,
@@ -352,10 +373,10 @@
   function serialise(c) {
     var out = {};
     Object.keys(c).forEach(function (key) { out[key] = c[key]; });
-    out.version = 2; out.look = lookOf(c); out.dock = c.home.slice(); out.wallpaper = c.wall;
+    out.version = 3; out.look = lookOf(c); out.dock = c.home.slice(); out.wallpaper = c.wall;
     out.theme = c.layout === 'list' ? 'list' : 'shore';
     out.appRecords = [];
-    c.home.concat(c.recent).forEach(function (key) {
+    c.home.concat(c.recent, c.watched).forEach(function (key) {
       var a = app(key);
       if (a && PRIMARY.indexOf(key) < 0 && !out.appRecords.some(function (r) { return r.id === key; })) out.appRecords.push({ id: a.id, appId: a.appId, name: a.name, brand: a.brand || '', icon: a.icon || '' });
     });
@@ -371,7 +392,7 @@
   }
   function clearSession() { S.undo = []; S.removedAt = {}; S.note = null; S.err = null; }
   function begin() { S.note = null; }
-  function next(home, recent) { var c = lookOf(S.c); c.home = home; c.recent = recent; c.lastApp = S.c.lastApp; c.mode = S.c.mode; return c; }
+  function next(home, recent) { var c = lookOf(S.c); c.home = home; c.recent = recent; c.watched = S.c.watched.slice(); c.lastApp = S.c.lastApp; c.mode = S.c.mode; return c; }
   function snap() { return { home: S.c.home.slice(), recent: S.c.recent.slice() }; }
   function pushRecent(list, id) { return [id].concat(without(list, id)).slice(0, 5); }
   function write(c, label) {
@@ -459,7 +480,10 @@
   function launch(id) {
     var a = app(id), c;
     if (!a || busy) return;
-    if (S.c.home.indexOf(id) >= 0) { c = next(S.c.home.slice(), S.c.recent.slice()); c.lastApp = id; write(c, 'Last app'); }
+    c = next(S.c.home.slice(), S.c.recent.slice());
+    if (S.c.home.indexOf(id) >= 0) c.lastApp = id;
+    c.watched = [id].concat(without(S.c.watched, id)).slice(0, WATCHED_MAX);
+    write(c, 'Last app');
     S.press = id; S.lastLaunch = a.name;
     perform(a.name, function (done) { FrameDevice.launchApp(a.appId, done); });
   }
@@ -535,6 +559,7 @@
     key: function (t, k) {
       var f = t.f, h = S.c.home, U = utils(), x = axes(), i = ensureSel();
       if (S.c.layout === 'list') { listHomeKey(t, k, i, U); return; }
+      if (S.c.layout === 'grid') { gridHomeKey(t, k, i, U); return; }
       if (f.zone === 'util') {
         f.u = clamp(f.u, 0, U.length - 1);
         if (k === x.prev && f.u > 0) f.u--;
@@ -555,11 +580,47 @@
     point: function (t, z, i) {
       if (z === 'util') { t.f.zone = 'util'; t.f.u = i; S.lastUtil = i; }
       else if (z === 'app') { t.f.zone = 'apps'; setSel(S.c.home[i]); }
+      else if (z === 'recent') { t.f.zone = 'recent'; t.f.r = i; }
       else if (z === 'empty') t.f.zone = 'apps';
       else return;
       this.key(t, 'ok');
     }
   };
+  /* Grid: Recently watched cards sit above the apps grid. Up/Down change rows, Left/Right move
+     within a row, and nothing wraps. Up from the first row reaches the top-right controls. */
+  function gridRecent() { return S.c.watched.filter(function (id) { return !!app(id); }).slice(0, GH.SHOW); }
+  function gridHomeKey(t, k, i, U) {
+    var f = t.f, h = S.c.home, rec = gridRecent(), C = GH.COLS, n = h.length, col, target;
+    if (f.zone === 'util') {
+      f.u = clamp(f.u, 0, U.length - 1);
+      if (k === 'left' && f.u > 0) f.u--;
+      else if (k === 'right' && f.u < U.length - 1) f.u++;
+      else if (k === 'down' || k === 'back') f.zone = f.from === 'recent' && rec.length ? 'recent' : 'apps';
+      else if (k === 'ok') { S.lastUtil = f.u; utilAction(U[f.u]); return; }
+      S.lastUtil = f.u;
+      return;
+    }
+    f.zone = f.zone === 'recent' && rec.length ? 'recent' : 'apps';
+    if (k === 'back') { openMessage('leave'); return; }
+    if (f.zone === 'recent') {
+      f.r = clamp(f.r || 0, 0, rec.length - 1);
+      if (k === 'left' && f.r > 0) f.r--;
+      else if (k === 'right' && f.r < rec.length - 1) f.r++;
+      else if (k === 'up') { f.from = 'recent'; f.zone = 'util'; f.u = clamp(S.lastUtil, 0, U.length - 1); }
+      else if (k === 'down' && n) { f.zone = 'apps'; col = Math.min(C - 1, Math.round(f.r * (GH.CW + GH.CGAP) / GH.TP)); setSel(h[Math.min(col, n - 1)]); }
+      else if (k === 'ok') launch(rec[f.r]);
+      return;
+    }
+    col = n ? i % C : 0;
+    if (k === 'left') { if (n && col > 0) setSel(h[i - 1]); }
+    else if (k === 'right') { if (n && col < C - 1 && i < n - 1) setSel(h[i + 1]); }
+    else if (k === 'down') { if (n && i + C < n) setSel(h[i + C]); else if (n && Math.floor(i / C) < Math.floor((n - 1) / C)) setSel(h[n - 1]); }
+    else if (k === 'up') {
+      if (n && i >= C) setSel(h[i - C]);
+      else if (rec.length) { f.zone = 'recent'; f.r = clamp(Math.round(col * GH.TP / (GH.CW + GH.CGAP)), 0, rec.length - 1); }
+      else { f.from = 'apps'; f.zone = 'util'; f.u = clamp(S.lastUtil, 0, U.length - 1); }
+    } else if (k === 'ok') { target = n ? S.sel : null; if (target) launch(target); else addAppsRoute(); }
+  }
   function listHomeKey(t, k, i, U) {
     var f = t.f, h = S.c.home;
     if (f.zone === 'util') {
@@ -817,7 +878,7 @@
   function settingsRows() {
     var n = S.c.home.length;
     return [{ id: 'background', label: 'Background', value: S.c.bg === 'photo' ? wall(S.c.wall).name : VALUE_NAMES[S.c.bg] },
-      { id: 'layout', label: 'Layout', value: VALUE_NAMES[S.c.layout] },
+      { id: 'layout', label: 'Layout', value: VALUE_NAMES[S.c.layout] + (S.c.tiles === 'color' ? ', App colour' : '') },
       { id: 'typography', label: 'Typography', value: FONTS[S.c.font].name },
       { id: 'focus', label: 'Focus', value: VALUE_NAMES[S.c.focus] + (materialApplies() ? ', ' + VALUE_NAMES[S.c.material] : '') },
       { id: 'editor', label: 'Apps on Home', value: n + (n === 1 ? ' app' : ' apps') },
@@ -859,7 +920,8 @@
       { id: 'rotation', title: 'Rotation', items: [{ action: 'background.rotation', label: mode().name, disabled: flat }], reason: flat ? 'Choose Photo to use wallpaper and rotation.' : '' }
     ];
     if (t.group === 'layout') return [
-      { id: 'layout', title: 'Layout', horizontal: true, items: options('layout', ['list', 'dock']) },
+      { id: 'layout', title: 'Layout', horizontal: true, items: options('layout', ['list', 'dock', 'grid']) },
+      { id: 'tiles', title: 'App tile style', horizontal: true, items: options('tiles', ['glass', 'color']) },
       { id: 'apps', title: 'App display', horizontal: true, items: options('apps', ['text', 'icons', 'both']) },
       { id: 'controls', title: 'Home controls', horizontal: true, items: options('controls', ['text', 'icons', 'both']) }
     ];
@@ -1004,7 +1066,7 @@
   var cueL = $('cueL'), cueR = $('cueR'), dockAction = $('dockAction');
   var focusStatus = $('focusStatus'), sceneEl = $('scene'), appearanceEl = $('appearance'), appearanceRows = $('appearanceRows'), appearanceDesc = $('appearanceDesc');
   var appearanceBack = $('appearanceBack'), appearanceTitle = $('appearanceTitle'), appearanceStatus = $('appearanceStatus');
-  var phScene = $('phScene'), phPlate = $('phPlate'), phField = $('phField'), phList = $('phList'), phRows = $('phRows'), phAction = $('phAction'), phEmpty = $('phEmpty');
+  var phScene = $('phScene'), phPlate = $('phPlate'), phField = $('phField'), phList = $('phList'), phRows = $('phRows'), phAction = $('phAction'), phEmpty = $('phEmpty'), ghIn = $('ghIn'), ghEmpty = $('ghEmpty');
   var phPlates = [phPlate, $('phPlateAlt')], phFields = [phField, $('phFieldAlt')], photoPlateIndex = 0, photoPlateKey = null;
   var utPlates = [$('utLens'), $('utLensAlt')], utFields = [$('utField'), $('utFieldAlt')], utPlateIndex = 0, utPlateKey = null;
   var photoMode = null, photoTransitionToken = 0;
@@ -1041,7 +1103,7 @@
   function render() {
     var t = top(), sheet = !!V[t.id].sheet, shown = wall(S.shown ? S.shown.wall : S.c.wall), palette = ADAPTIVE_INK[shown.id];
     var adaptive = applyAdaptiveInk(palette), tr = adaptive && palette.tr ? palette.tr.pol : shown.ut.tr, br = adaptive && palette.br ? palette.br.pol : shown.ut.br;
-    stage.className = 'stage bg-' + S.c.bg + ' l-' + S.c.layout + ' v-' + S.variant + ' m-' + (materialApplies() ? S.c.material : 'none') + ' f-' + S.c.focus + ' a-' + S.c.apps + ' u-' + S.c.controls + ' g-' + S.geom + ' tone-' + shown.tone + ' tr-' + tr + ' br-' + br + wallClasses(shown) + inkRungClasses(palette, adaptive) + ' at-' + t.id + ' font-' + homeFont() + (homeFont() !== 'manrope' ? ' font-custom' : '') + (S.fontSwitch ? ' is-font-switch' : '') + (adaptive ? ' has-adaptive-ink adaptive-tl-' + palette.tl.pol : '') + (!adaptive && shown.clockInk ? ' has-clock-ink' : '') + (!adaptive && shown.dockClockInk ? ' has-dock-clock-ink' : '') + (registeredMaterial(shown.id) ? ' registered-material' : '') + (sheet ? ' is-sheet' : '') + (S.reflow ? ' is-reflow' : '');
+    stage.className = 'stage bg-' + S.c.bg + ' l-' + S.c.layout + ' v-' + S.variant + ' m-' + (materialApplies() ? S.c.material : 'none') + ' f-' + S.c.focus + ' a-' + S.c.apps + ' t-' + S.c.tiles + ' u-' + S.c.controls + ' g-' + S.geom + ' tone-' + shown.tone + ' tr-' + tr + ' br-' + br + wallClasses(shown) + inkRungClasses(palette, adaptive) + ' at-' + t.id + ' font-' + homeFont() + (homeFont() !== 'manrope' ? ' font-custom' : '') + (S.fontSwitch ? ' is-font-switch' : '') + (adaptive ? ' has-adaptive-ink adaptive-tl-' + palette.tl.pol : '') + (!adaptive && shown.clockInk ? ' has-clock-ink' : '') + (!adaptive && shown.dockClockInk ? ' has-dock-clock-ink' : '') + (registeredMaterial(shown.id) ? ' registered-material' : '') + (sheet ? ' is-sheet' : '') + (S.reflow ? ' is-reflow' : '');
     if (!adaptive && shown.clockInk) stage.style.setProperty('--clock-ink', shown.clockInk);
     else stage.style.removeProperty('--clock-ink');
     if (!adaptive && shown.dockClockInk) stage.style.setProperty('--dock-clock-ink', shown.dockClockInk);
@@ -1063,9 +1125,9 @@
   }
 
   function homeState(t) {
-    var h = S.c.home, hs = { mode: 'browse', zone: null, i: Math.max(0, ensureSel()), u: -1, lifted: false, from: -1, arr: null, items: h.map(function (id) { return { key: id, kind: 'app', id: id }; }) };
+    var h = S.c.home, hs = { mode: 'browse', zone: null, r: 0, i: Math.max(0, ensureSel()), u: -1, lifted: false, from: -1, arr: null, items: h.map(function (id) { return { key: id, kind: 'app', id: id }; }) };
     if (isSettingsDetail(t)) hs.zone = 'preview';
-    else if (t.id === 'home') { hs.zone = t.f.zone; hs.u = t.f.u; }
+    else if (t.id === 'home') { hs.zone = t.f.zone; hs.u = t.f.u; hs.r = t.f.r || 0; }
     return hs;
   }
 
@@ -1074,6 +1136,7 @@
     renderCaption(t, hs);
     renderUtils(hs);
     if (S.c.layout === 'list') renderList(hs);
+    else if (S.c.layout === 'grid') { photoMode = null; renderGrid(hs); }
     else { photoMode = null; renderDock(hs); }
     renderAppFocusName(hs);
   }
@@ -1089,7 +1152,7 @@
   }
   function renderCaption(t, hs) {
     var html = '<span class="clock">' + clockHtml() + '</span>';
-    if (S.c.apps !== 'icons' && hs.items[hs.i] && (S.c.layout === 'list' ? photoLabel(hs.items[hs.i].id, false).size < 88 || photoLabel(hs.items[hs.i].id, false).ellipsis : hs.zone === 'apps' && reducedDockLabel(hs.items[hs.i].id))) html += '<span class="cap-line full-name">' + esc(app(hs.items[hs.i].id).name) + '</span>';
+    if (S.c.apps !== 'icons' && S.c.layout !== 'grid' && hs.items[hs.i] && (S.c.layout === 'list' ? photoLabel(hs.items[hs.i].id, false).size < 88 || photoLabel(hs.items[hs.i].id, false).ellipsis : hs.zone === 'apps' && reducedDockLabel(hs.items[hs.i].id))) html += '<span class="cap-line full-name">' + esc(app(hs.items[hs.i].id).name) + '</span>';
     setHTML(caption, html);
   }
 
@@ -1159,7 +1222,7 @@
   }
   function renderAppFocusName(hs) {
     var it = hs.items[hs.i], width, x, y, placement;
-    if (S.c.apps !== 'icons' || hs.mode !== 'browse' || hs.zone !== 'apps' || !it) { appFocusName.className = 'app-focus-name'; return; }
+    if (S.c.layout === 'grid' || S.c.apps !== 'icons' || hs.mode !== 'browse' || hs.zone !== 'apps' || !it) { appFocusName.className = 'app-focus-name'; return; }
     appFocusName.textContent = app(it.id).name;
     width = Math.min(S.c.layout === 'list' ? 1056 : 1640, Math.ceil(textWidth(app(it.id).name, S.c.layout === 'list' ? 40 : 36, 500, -.6, 'primary') + 8));
     appFocusName.style.width = width + 'px';
@@ -1288,6 +1351,50 @@
       dockAction.removeAttribute('data-z'); dockAction.removeAttribute('data-action');
     }
     setHTML(dockEmpty, empty ? '<p>No apps on Home</p><button type="button" tabindex="-1" class="btn' + (hs.zone === 'empty' ? ' is-focus' : '') + '" data-z="empty" data-i="0" data-action="home.add-apps">' + icon('plus') + '<span>Add apps</span></button>' : '');
+  }
+
+  function renderGrid(hs) {
+    var recent = gridRecent(), items = hs.items, n = items.length, anchor = clamp(hs.i, 0, Math.max(0, n - 1)), has = recent.length > 0, g = GH;
+    var labelY = has ? 346 : 24, tilesY = has ? 392 : 70, rows = Math.ceil(n / g.COLS), entries = [], j, row, top, bottom, focusApp = hs.zone === 'apps', focusRecent = hs.zone === 'recent';
+    var restful = n && hs.zone !== null && !focusApp && !focusRecent, color = S.c.tiles === 'color';
+    for (j = 0; j < recent.length; j++) entries.push({ key: 'r:' + recent[j], kind: 'card', id: recent[j], j: j, x: g.X + j * (g.CW + g.CGAP), y: g.RW_Y });
+    if (has) entries.push({ key: 'l:recent', kind: 'label', text: 'Recently watched', x: g.X, y: 24 });
+    if (n) entries.push({ key: 'l:apps', kind: 'label', text: 'Apps', x: g.X, y: labelY });
+    items.forEach(function (it, i) { entries.push({ key: 'a:' + it.id, kind: 'tile', id: it.id, i: i, x: g.X + (i % g.COLS) * g.TP, y: tilesY + Math.floor(i / g.COLS) * g.TP }); });
+    row = Math.floor(anchor / g.COLS); top = tilesY + row * g.TP; bottom = top + g.TS;
+    if (focusRecent || (focusApp && n && row === 0)) scroll.grid = 0;
+    else if (focusApp && n) {
+      if (bottom - scroll.grid > g.VIEW_H - 24) scroll.grid = bottom - (g.VIEW_H - 24);
+      if (top - scroll.grid < 24) scroll.grid = top - 24;
+    }
+    scroll.grid = clamp(scroll.grid, 0, Math.max(0, tilesY + Math.max(0, rows - 1) * g.TP + g.TS + 24 - g.VIEW_H));
+    keyed(ghIn, entries, function (el, it) {
+      var a, c, face, focus, sel;
+      el.style.transform = 'translate3d(' + it.x + 'px,' + it.y + 'px,0)';
+      if (it.kind === 'label') { setContent(el, 'l|' + it.text, function () { return esc(it.text); }); el.className = 'gh-label'; return; }
+      a = app(it.id); c = tileColours(a);
+      face = color ? 'background:linear-gradient(155deg,' + c.from + ',' + c.to + ');color:' + c.ink : '';
+      if (it.kind === 'card') {
+        focus = focusRecent && it.j === clamp(hs.r, 0, recent.length - 1); sel = restful && it.j === 0;
+        setContent(el, 'r|' + it.id + '|' + S.c.tiles + '|' + S.c.bg + '|' + homeFont(), function () {
+          return '<span class="gh-face" style="' + face + '">' + appMark(a, 200, 96, 88) + '<span class="gh-rname">' + esc(a.name) + '</span><span class="gh-resume">Resume</span></span>';
+        });
+        el.className = 'gh-card' + (focus ? ' is-focus' : '') + (sel ? ' is-sel' : '') + (S.press === it.id ? ' is-press' : '');
+        el.setAttribute('role', 'button'); el.setAttribute('aria-label', a.name + ', resume');
+        attrs(el, 'recent', it.j, 'home.recent.' + it.id);
+        return;
+      }
+      focus = focusApp && it.i === anchor; sel = restful && it.i === anchor;
+      setContent(el, 'a|' + it.id + '|' + S.c.tiles + '|' + S.c.apps + '|' + S.c.bg + '|' + homeFont(), function () {
+        return '<span class="gh-face" style="' + face + '">' + (S.c.apps === 'text' ? '' : appMark(a, 150, 84, 74)) + (S.c.apps === 'icons' ? '' : '<span class="gh-name">' + esc(a.name) + '</span>') + '</span>';
+      });
+      el.className = 'gh-t' + (focus ? ' is-focus' : '') + (sel ? ' is-sel' : '') + (S.press === it.id ? ' is-press' : '');
+      el.setAttribute('role', 'button'); el.setAttribute('aria-label', a.name);
+      attrs(el, 'app', it.i, 'home.app.' + it.id);
+    });
+    ghIn.style.transform = 'translate3d(0,' + (-scroll.grid) + 'px,0)';
+    ghEmpty.className = 'gh-empty' + (!n ? ' is-on' : '');
+    setHTML(ghEmpty, !n ? '<p>No apps on Home</p><button type="button" tabindex="-1" class="btn' + (hs.zone === 'empty' ? ' is-focus' : '') + '" data-z="empty" data-i="0" data-action="home.add-apps">' + icon('plus') + '<span>Add apps</span></button>' : '');
   }
 
   function photoModeTransition(compact) {

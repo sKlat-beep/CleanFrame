@@ -95,7 +95,7 @@ try {
       getAppsInfo(ok) { setTimeout(() => ok(catalogue), 0); },
       launch(id, ok) { setTimeout(ok, 0); }
     } };
-    localStorage.setItem('cleanframe.home.v1', JSON.stringify({ dock: ['stremio', 'netflix', 'disneyplus', 'youtube', 'appletv', 'primevideo', 'abciview', 'sbs', 'applemusic'].concat(Array.from({ length: 21 }, (_, i) => 'ZzQq' + String(i).padStart(2, '0') + 'abcd.App' + i)), wallpaper: 'misty', mode: 'fixed', theme: 'shore', lastApp: 'netflix' }));
+    localStorage.setItem('cleanframe.home.v1', JSON.stringify({ dock: ['stremio', 'netflix', 'disneyplus', 'youtube', 'appletv', 'primevideo', 'abciview', 'sbs', 'applemusic'].concat(Array.from({ length: 21 }, (_, i) => 'ZzQq' + String(i).padStart(2, '0') + 'abcd.App' + i)), wallpaper: 'misty', mode: 'fixed', theme: 'shore', lastApp: 'netflix', version: 3, watched: ['netflix', 'youtube', 'primevideo', 'applemusic'] }));
   });
   cdp = await page.context().newCDPSession(page);
   await cdp.send('Performance.enable');
@@ -113,6 +113,11 @@ try {
   await sample('Photo Dock navigation', ['right', 'right', 'right', 'left', 'left', 'left']);
   await call('nav', 'up');
   await sample('Dock utilities', ['right', 'right', 'left', 'left']);
+  await scene('home'); await look({ layout: 'grid' });
+  await sample('Photo Grid navigation', ['down', 'down', 'down', 'right', 'up', 'up', 'up', 'left']);
+  await look({ tiles: 'color' });
+  await sample('Grid App colour navigation', ['down', 'down', 'down', 'up', 'up', 'up']);
+  await look({ tiles: 'glass', layout: 'dock' }); await call('nav', 'up');
   await scene('settings');
   await sample('Settings navigation', ['down', 'down', 'up', 'up']);
   await scene('apps');
