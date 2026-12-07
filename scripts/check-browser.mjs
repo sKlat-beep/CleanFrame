@@ -555,6 +555,74 @@ try {
     await current.reload(); await ready();
     check('Thirty-app Home survives reload', (await state()).dock.length === 30 && same((await stored()).dock, ids));
   });
+  await run('Grid layout', async () => {
+    const extras = Array.from({ length: 21 }, (_, i) => ({ id: 'ZzQq' + String(i).padStart(2, '0') + 'abcd.App' + i, name: 'Test app ' + i, show: true, iconPath: '' }));
+    const ids = PRIMARY.concat(extras.map(a => a.id)), watched = ['netflix', 'youtube', 'primevideo', 'applemusic', 'sbs'];
+    const options = (patch = {}) => ({ seed: baseline({ version: 3, dock: ids.slice(), lastApp: ids[0], watched, look: { layout: 'grid', tiles: 'glass', bg: 'photo', apps: 'both', ...patch } }), catalog: CATALOG.concat(extras) });
+    const visible = action => current.evaluate(a => {
+      const el = document.querySelector('[data-action="' + a + '"]'), box = document.querySelector('#gh').getBoundingClientRect(), r = el && el.getBoundingClientRect();
+      return !!el && r.top >= box.top - 1 && r.bottom <= box.bottom + 1 && r.left >= box.left - 1 && r.right <= box.right + 1;
+    }, action);
+    const where = () => current.evaluate(() => ({ focus: ShoreQA.state().focusAction, zone: ShoreQA.where().zone }));
+    await page(options());
+    check('Grid renders as the chosen layout', (await state()).look.layout === 'grid' && (await current.locator('#stage.l-grid').count()) === 1);
+    check('Recently watched shows at most four cards, newest first', same(await current.locator('.gh-card').evaluateAll(e => e.map(x => x.getAttribute('data-action'))), ['netflix', 'youtube', 'primevideo', 'applemusic'].map(id => 'home.recent.' + id)));
+    const cardBox = await current.locator('.gh-card').first().boundingBox(), tileBox = await current.locator('.gh-t').first().boundingBox();
+    check('Recently watched cards are larger than the app tiles', cardBox.width > 1.6 * tileBox.width && cardBox.height > tileBox.height, [cardBox, tileBox]);
+    await nav('up');
+    check('Up from the first app row reaches Recently watched', (await where()).zone === 'recent' && (await where()).focus === 'home.recent.netflix', await where());
+    await nav('right', 'right'); check('Right moves along the cards', (await where()).focus === 'home.recent.primevideo');
+    await nav('right', 'right', 'right'); check('Cards stop at the last one', (await where()).focus === 'home.recent.applemusic');
+    await nav('left', 'left', 'left', 'left'); check('Cards do not wrap at the start', (await where()).focus === 'home.recent.netflix');
+    await nav('up'); check('Up from the cards reaches the controls', (await where()).zone === 'util');
+    await nav('down'); check('Down from the controls returns to the card', (await where()).focus === 'home.recent.netflix');
+    await nav('ok');
+    check('OK on a card launches that app', (await current.evaluate(() => __tv.calls.at(-1))).id === 'org.tizen.netflix-app', await current.evaluate(() => __tv.calls));
+    check('Launching records the app first in Recently watched', (await stored()).watched[0] === 'netflix' && (await stored()).watched.length <= 6);
+    await nav('right', 'down');
+    check('Down from a card enters the apps grid', (await where()).zone === 'apps');
+    await current.waitForTimeout(300);
+    await nav(...Array(7).fill('left'));
+    const first = (await state()).selected; await nav('left');
+    check('Left stops at the first column', (await state()).selected === first && ids.indexOf(first) % 7 === 0, first);
+    await nav(...Array(6).fill('right'));
+    const rowEnd = (await state()).selected; await nav('right');
+    check('Right stops at the end of a row', (await state()).selected === rowEnd && ids.indexOf(rowEnd) % 7 === 6, rowEnd);
+    await nav(...Array(10).fill('down'));
+    const last = (await state()).selected; check('Down reaches the last row without wrapping', Math.floor(ids.indexOf(last) / 7) === 4, last);
+    await nav('down'); check('Down stops at the last row', (await state()).selected === last);
+    await current.waitForTimeout(400);
+    check('Grid scrolls the focused last row into view', await visible('home.app.' + last), last);
+    check('Grid keeps exactly one focus while scrolled', (await call('where')).focusCount === 1);
+    await nav(...Array(5).fill('up')); await current.waitForTimeout(400);
+    check('Going back up restores the top of the grid', (await where()).zone === 'recent' && await visible('home.recent.netflix'));
+    await closePage();
+    await page({ seed: baseline({ version: 3, dock: PRIMARY.slice(), lastApp: 'netflix', watched: [], look: { layout: 'grid', bg: 'photo', apps: 'both' } }) });
+    check('Empty Recently watched hides its row', (await current.locator('.gh-card').count()) === 0 && (await current.locator('.gh-label').count()) === 1);
+    await nav('up'); check('Up from the apps goes straight to the controls when nothing is recent', (await where()).zone === 'util');
+    await closePage();
+    await page(options());
+    const glass = await current.evaluate(() => getComputedStyle(document.querySelector('.gh-t .gh-face')).backgroundImage);
+    await group('layout'); await act('choice.tiles.color');
+    await current.waitForFunction(() => ShoreQA.state().committed.tiles === 'color');
+    check('App colour is saved immediately', (await stored()).look.tiles === 'color');
+    await scene('home'); await current.waitForTimeout(300);
+    const colour = await current.evaluate(() => [...document.querySelectorAll('.gh-t .gh-face')].slice(0, 3).map(e => e.getAttribute('style')));
+    check('App colour tiles use a brand gradient and ink colour', colour.every(c => /linear-gradient/.test(c) && /color:/.test(c)) && (await current.evaluate(() => document.getElementById('stage').classList.contains('t-color'))), colour);
+    check('App colour differs from the glass style', colour[0] !== glass);
+    const fallback = await current.evaluate(() => [...document.querySelectorAll('.gh-t')].filter(e => /ZzQq/.test(e.getAttribute('data-action'))).slice(0, 2).map(e => e.querySelector('.gh-face').getAttribute('style')));
+    check('Unknown apps get a neutral id-derived colour', fallback.length === 2 && fallback.every(f => /hsl\(\d+,14%/.test(f)) && fallback[0] !== fallback[1], fallback);
+    check('Tile style adds no live blur', (await noLiveFilters()).length === 0);
+    await current.reload(); await ready();
+    check('Layout and tile style survive reload', (await state()).look.layout === 'grid' && (await state()).look.tiles === 'color' && (await stored()).look.layout === 'grid' && (await stored()).watched[0] === 'netflix', await stored());
+    await closePage();
+    await page({ seed: { version: 2, look: { bg: 'photo', layout: 'dock', apps: 'both', controls: 'both', focus: 'glass', material: 'soft', font: 'manrope', wall: walls[0].id }, home: PRIMARY.slice(), dock: PRIMARY.slice(), recent: [], lastApp: 'netflix', wallpaper: walls[0].id, mode: 'fixed', theme: 'shore' } });
+    check('Existing version 2 saved Home moves to Grid once, keeping its apps', (await state()).look.layout === 'grid' && (await state()).look.tiles === 'glass' && same((await state()).dock, PRIMARY) && (await stored()).version === 3, await stored());
+    await look({ layout: 'dock' }); await current.reload(); await ready();
+    check('A later Dock choice is not overridden', (await state()).look.layout === 'dock');
+    await look({ layout: 'list', tiles: 'color' }); await current.reload(); await ready();
+    check('Dock and List accept the tile style value without breaking', (await state()).look.layout === 'list' && (await state()).look.tiles === 'color');
+  });
   await run('Catalogue response after closing and reopening', async () => {
     await page();
     await current.evaluate(() => { __tv.holdCatalog = true; });
@@ -638,7 +706,7 @@ try {
     check('Overview has all six settings groups', same((await call('actions')).filter(a => expected.includes(a)).sort(), expected.slice().sort()));
     const specs = {
       background: { bg: ['dark', 'light', 'photo'] },
-      layout: { layout: ['list', 'dock'], apps: ['icons', 'both', 'text'], controls: ['icons', 'both', 'text'] },
+      layout: { layout: ['list', 'dock', 'grid'], tiles: ['glass', 'color'], apps: ['icons', 'both', 'text'], controls: ['icons', 'both', 'text'] },
       typography: { font: (await state()).fonts.available },
       focus: { focus: ['type', 'glass'], material: ['soft', 'frost', 'tint'] }
     };
