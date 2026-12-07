@@ -250,7 +250,7 @@ try {
     await closePage();
     await page({ seed: { dock: [], wallpaper: 'missing', mode: 'constructor', theme: 'constructor' } });
     const s = await state();
-    check('Invalid values recover usable bounded Home', s.dock.length >= 1 && s.dock.length <= 9 && walls.some(w => w.id === s.wallpaper) && ['fixed', 'open', '5', '15', '60'].includes(s.mode), s);
+    check('Invalid values recover usable bounded Home', s.dock.length >= 1 && s.dock.length <= 30 && walls.some(w => w.id === s.wallpaper) && ['fixed', 'open', '5', '15', '60'].includes(s.mode), s);
     await closePage();
     await page({ seed: baseline({ dock: [EXTRA, 'netflix'], lastApp: EXTRA }), catalogFailure: true });
     await library();
@@ -514,6 +514,47 @@ try {
     }, EXTRA);
     check('Failed native icon leaves readable initials and app name', fallback.imageDisplay === 'none' && fallback.initialsVisibility === 'visible' && fallback.text.includes('Family'), fallback);
   });
+  await run('Thirty-app Home', async () => {
+    const extras = Array.from({ length: 21 }, (_, i) => ({ id: 'ZzQq' + String(i).padStart(2, '0') + 'abcd.App' + i, name: 'Test app ' + i, show: true, iconPath: '' }));
+    const ids = PRIMARY.concat(extras.map(a => a.id)), last = ids[29];
+    const options = () => ({ seed: baseline({ dock: ids.slice(), lastApp: ids[0] }), catalog: CATALOG.concat(extras) });
+    const focusVisible = (selector, clip) => current.evaluate(([sel, clipSel]) => {
+      const el = document.querySelector(sel + '.is-focus'), box = document.querySelector(clipSel).getBoundingClientRect(), r = el && el.getBoundingClientRect();
+      return !!el && getComputedStyle(el).visibility !== 'hidden' && !el.classList.contains('is-outside-icon') && r.left >= box.left - 1 && r.right <= box.right + 1 && r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
+    }, [selector, clip]);
+    for (const layout of ['dock', 'list']) {
+      await page(options()); await look({ layout });
+      const forward = layout === 'dock' ? 'right' : 'down';
+      check(layout + ' keeps all thirty saved apps', (await state()).dock.length === 30 && same((await stored()).dock, ids));
+      await nav(...Array(29).fill(forward));
+      check(layout + ' reaches the thirtieth app', (await state()).selected === last && (await state()).focusAction === 'home.app.' + last, (await state()).focusAction);
+      await nav(forward); check(layout + ' does not wrap past the last app', (await state()).selected === last);
+      await current.waitForTimeout(400);
+      check(layout + ' last focused app is visible', await focusVisible('[data-action="home.app.' + last + '"]', layout === 'dock' ? '.shelf' : '.ph-list'));
+      check(layout + ' has one focus at the end', (await call('where')).focusCount === 1);
+      await closePage();
+    }
+    await page(options()); await editor();
+    await act('editor.move.' + ids[0]); await nav('back');
+    await nav(...Array(29).fill('down'));
+    check('Editor focus reaches the last Home row', (await state()).focusAction === 'editor.move.' + last, (await state()).focusAction);
+    await current.waitForTimeout(400);
+    const inView = await current.evaluate(id => {
+      const el = document.querySelector('[data-action="editor.move.' + id + '"]'), box = document.querySelector('.ed-home-view').getBoundingClientRect(), r = el.getBoundingClientRect();
+      return r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
+    }, last);
+    check('Editor scrolls the last Home row into view', inView);
+    await nav(...Array(29).fill('up'));
+    check('Editor scrolls back to the first Home row', (await state()).focusAction === 'editor.move.' + ids[0]);
+    await nav('down'); await nav('right', 'right');
+    const full = await current.evaluate(() => ShoreQA.state().dock.length);
+    check('Home holds thirty before the limit test', full === 30);
+    await act('editor.add.' + EXTRA);
+    const text = await current.evaluate(() => document.querySelector('.s-sub').textContent);
+    check('Adding past thirty is refused with the limit stated', (await state()).dock.length === 30 && !(await state()).dock.includes(EXTRA) && text.includes('Home holds up to 30 apps'), text);
+    await current.reload(); await ready();
+    check('Thirty-app Home survives reload', (await state()).dock.length === 30 && same((await stored()).dock, ids));
+  });
   await run('Catalogue response after closing and reopening', async () => {
     await page();
     await current.evaluate(() => { __tv.holdCatalog = true; });
@@ -537,9 +578,8 @@ try {
     await act('editor.move.netflix'); await nav('down', 'ok');
     const moved = start.slice(); [moved[1], moved[2]] = [moved[2], moved[1]];
     check('Placed move persists immediately', same((await stored()).dock, moved));
-    await act('editor.add.' + EXTRA); check('Nine-app cap prevents addition', (await state()).dock.length === 9 && !(await state()).dock.includes(EXTRA));
-    await remove('stremio'); await act('editor.add.' + EXTRA);
-    check('Native app can be pinned with stable ID', (await stored()).dock.includes(EXTRA) && (await state()).dock.length === 9);
+    await act('editor.add.' + EXTRA);
+    check('Native app can be pinned with stable ID beyond nine', (await stored()).dock.includes(EXTRA) && (await state()).dock.length === 10);
     check('Native pin retains readable metadata for failed discovery', (await stored()).appRecords.some(a => a.id === EXTRA && a.name === UNSAFE_NAME));
     await current.reload(); await ready(); check('Native pin survives reload', (await state()).dock.includes(EXTRA));
     await editor(); const ids = (await state()).dock;
