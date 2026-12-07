@@ -491,6 +491,12 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 .setting-choice.is-focus{background:var(--solid);color:var(--solid-ink)}
 .setting-choice.is-disabled{color:var(--faint)}
 .setting-choice.is-disabled.is-focus{color:var(--solid-mute)}
+.setting-choice.is-info{min-height:60px;padding-top:6px;padding-bottom:6px;font-size:30px;line-height:40px;cursor:default}
+.setting-value{margin-left:auto;padding-left:24px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:400;color:var(--mute)}
+.setting-choice.is-focus .setting-value{color:var(--solid-mute)}
+.setting-meter{flex:1;height:10px;margin-left:24px;border-radius:5px;background:var(--faint);overflow:hidden}
+.setting-meter>span{display:block;height:100%;border-radius:5px;background:currentColor}
+.setting-level{min-width:64px;padding-left:16px;text-align:right}
 .setting-copy{min-width:0;display:flex;flex-direction:column}
 .setting-name{display:block;white-space:nowrap}
 .setting-tick{display:flex;align-items:center;justify-content:center;flex:none;width:30px;height:32px;margin-left:0}

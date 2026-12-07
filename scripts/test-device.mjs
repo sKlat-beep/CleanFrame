@@ -161,3 +161,29 @@ test('unknown and invalid ports cannot be substituted and a newer request cancel
   h.sourceRequests[0].ok(video); assert.equal(h.changes.length, 0);
   h.sourceRequests[1].ok(video); assert.equal(h.changes[0].source.number, 2);
 });
+
+function tvSettings(window) {
+  vm.runInNewContext(source, { window, tizen: window.tizen, setTimeout, clearTimeout });
+  return window.FrameDevice;
+}
+
+test('TV settings adapters report absent APIs as unavailable and never read the DUID', () => {
+  const absent = tvSettings({ tizen: {}, webapis: {} }), results = [];
+  absent.audio((error, value) => results.push([error, value])); absent.network((error, value) => results.push([error, value])); absent.info((error, value) => results.push([error, value]));
+  assert.ok(results.every(([error, value]) => /unavailable on this TV/.test(error.message) && value === undefined));
+  let duid = 0;
+  const present = tvSettings({ webapis: { productinfo: { getModel: () => 'M1', getFirmware: () => { throw Error('x'); }, getDuid: () => { duid++; return 'secret'; } } } });
+  present.info((error, value) => { assert.equal(error, null); assert.equal(JSON.stringify(value.lines), JSON.stringify([{ label: 'Model', value: 'M1' }])); });
+  assert.equal(duid, 0);
+});
+
+test('audio adapter honours a false capability, clamps volume and tolerates optional-call failures', () => {
+  const calls = [], tvaudiocontrol = { getVolume: () => 250, setVolume: v => calls.push(v), isMute: () => { throw Error('no mute'); } };
+  const off = tvSettings({ tizen: { tvaudiocontrol, systeminfo: { getCapability: () => false } } });
+  off.audio(error => assert.match(error.message, /unavailable on this TV/));
+  const on = tvSettings({ tizen: { tvaudiocontrol, systeminfo: { getCapability: () => { throw Error('unsupported key'); } } } });
+  on.audio((error, value) => { assert.equal(error, null); assert.equal(JSON.stringify(value), JSON.stringify({ volume: 100, muted: false, output: '' })); });
+  on.setVolume(140, error => assert.equal(error, null));
+  assert.equal(JSON.stringify(calls), '[100]');
+  on.setMute(true, error => assert.match(error.message, /unavailable on this TV/));
+});

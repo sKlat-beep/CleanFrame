@@ -42,7 +42,7 @@ async function run(name, fn) {
 async function closePage() { if (current) { current.__closing = true; await current.close(); current = null; } }
 
 // Production still calls its unmodified device.js adapter.
-function installHarness({ seed, legacy, mock, catalog, minuteMs, catalogFailure, noFontAPI, storageFailure, currentAppId, initiallyHidden, pauseHiddenFrames, rejectDecode, inputUnavailable }) {
+function installHarness({ seed, legacy, mock, catalog, minuteMs, catalogFailure, noFontAPI, storageFailure, currentAppId, initiallyHidden, pauseHiddenFrames, rejectDecode, inputUnavailable, noTvSettings, netMode, audioCapability, audioFails }) {
   if (!sessionStorage.getItem('__cleanframe_seeded')) {
     if (seed !== undefined) localStorage.setItem('cleanframe.home.v1', typeof seed === 'string' ? seed : JSON.stringify(seed));
     if (legacy !== undefined) localStorage.setItem('cleanframe.shore.v1', typeof legacy === 'string' ? legacy : JSON.stringify(legacy));
@@ -113,6 +113,41 @@ function installHarness({ seed, legacy, mock, catalog, minuteMs, catalogFailure,
       }
     };
   }
+  if (!noTvSettings) {
+    // Stand-ins for the TV audio, network and product-info APIs. Audio state lives in sessionStorage so a reload keeps it, like the TV.
+    const saved = JSON.parse(sessionStorage.getItem('__tvAudio') || '{"volume":40,"muted":false}');
+    __tv.audio = { volume: saved.volume, muted: saved.muted, listener: null, capability: audioCapability !== false };
+    __tv.duidCalls = 0;
+    const persist = () => sessionStorage.setItem('__tvAudio', JSON.stringify({ volume: __tv.audio.volume, muted: __tv.audio.muted }));
+    tizen.systeminfo = tizen.systeminfo || {};
+    tizen.systeminfo.getCapability = key => { if (key !== 'http://tizen.org/feature/tv.audio') throw Error('unexpected capability ' + key); return __tv.audio.capability; };
+    tizen.tvaudiocontrol = {
+      getVolume() { if (audioFails) throw { name: 'UnknownError', message: 'Audio service down' }; return __tv.audio.volume; },
+      setVolume(v) { if (v < 0 || v > 100) throw { name: 'InvalidValuesError' }; __tv.audio.volume = v; persist(); },
+      isMute() { return __tv.audio.muted; },
+      setMute(m) { __tv.audio.muted = m; persist(); },
+      getOutputMode() { return 'DOLBY'; },
+      setVolumeChangeListener(cb) { __tv.audio.listener = cb; },
+      unsetVolumeChangeListener() { __tv.audio.listener = null; }
+    };
+    const mode = netMode || 'wifi', bad = { name: 'InvalidStateError', message: 'No connection' };
+    const online = mode !== 'offline';
+    window.webapis = {
+      network: {
+        getActiveConnectionType() { return mode === 'wifi' ? 1 : mode === 'ethernet' ? 3 : 0; },
+        getIp() { if (!online) throw bad; return '192.168.1.20'; }, getMac() { if (!online) throw bad; return 'AA:BB:CC:00:11:22'; },
+        getDns() { if (!online) throw bad; return '192.168.1.1'; }, getGateway() { if (!online) throw bad; return '192.168.1.1'; },
+        getTVName() { if (!online) throw bad; return 'Living room Frame'; },
+        getWiFiSsid() { if (mode !== 'wifi') throw bad; return 'HomeNet'; }, getWiFiSignalStrengthLevel() { if (mode !== 'wifi') throw bad; return 4; }
+      },
+      productinfo: {
+        getModel() { return 'QA50LS03T'; }, getRealModel() { return 'QE50LS03TAUXXU'; }, getFirmware() { return 'T-TKP7AKUC-1234'; },
+        isUdPanelSupported() { return true; }, is8KPanelSupported() { return false; }, isOledPanelSupported() { return false; },
+        getDuid() { __tv.duidCalls++; return 'PRIVATE-DUID-0001'; }
+      },
+      avinfo: { isHdrTvSupport() { return true; } }
+    };
+  }
 }
 async function page(options = {}, setup) {
   current = await preview.browser.newPage({ viewport: { width: 1920, height: 1080 } });
@@ -121,6 +156,7 @@ async function page(options = {}, setup) {
   const expected = [];
   current.__expectedFailures = expected;
   current.on('pageerror', error => report.pageErrors.push({ section, error: error.message }));
+  expected.push('webapis.js');
   current.on('response', response => { if (response.status() >= 400 && !expected.some(s => response.url().includes(s))) report.pageErrors.push({ section, status: response.status(), url: response.url() }); });
   current.on('requestfailed', request => {
     if (owner.__closing) return;
@@ -453,6 +489,59 @@ try {
     await current.waitForSelector('[data-action="inputs.retry"]');
     check('Empty inventory is truthful', (await current.locator('#stage').innerText()).includes('No HDMI inputs were reported'));
   });
+  await run('TV settings: sound, network and system information', async () => {
+    const lines = () => current.locator('.section-sound .setting-choice, .section-network .setting-choice, .section-system .setting-choice').allTextContents();
+    const text = () => current.locator('#stage').innerText();
+    await page(); await group('samsung');
+    const entries = await current.locator('.section-samsung .setting-choice').allTextContents();
+    check('Samsung group offers Sound, Network and TV information', ['Sound', 'Network', 'TV information'].every(n => entries.some(e => e.includes(n))), entries);
+    await act('samsung.sound'); await current.waitForSelector('[data-action="sound.volume"]');
+    check('Sound shows volume, mute and output format', await current.evaluate(() => /Volume.*40/.test(document.querySelector('[data-action="sound.volume"]').textContent) && /Sound is on/.test(document.querySelector('[data-action="sound.mute"]').textContent) && /DOLBY/.test(document.querySelector('.section-sound').textContent)));
+    check('Sound opens with the volume focused and one focus', (await state()).focusAction === 'sound.volume' && (await call('where')).focusCount === 1, [(await state()).focusAction, await call('where')]);
+    await nav('right', 'right', 'left');
+    check('Left and right change volume in steps of five', await current.evaluate(() => __tv.audio.volume) === 45, await current.evaluate(() => __tv.audio.volume));
+    check('Volume number and meter follow', await current.evaluate(() => /45/.test(document.querySelector('.setting-level').textContent) && document.querySelector('.setting-meter>span').style.width === '45%'));
+    await current.evaluate(() => { __tv.audio.volume = 98; __tv.audio.listener(98); }); await current.waitForFunction(() => /98/.test(document.querySelector('.setting-level').textContent)); await nav('right', 'right');
+    check('Volume stops at 100 and never leaves 0 to 100', await current.evaluate(() => __tv.audio.volume) === 100);
+    await nav('down', 'ok');
+    check('OK toggles mute', await current.evaluate(() => __tv.audio.muted) === true && (await text()).includes('Sound is muted'));
+    await current.evaluate(() => { __tv.audio.volume = 70; __tv.audio.muted = false; __tv.audio.listener(70); });
+    await current.waitForFunction(() => /70/.test(document.querySelector('.setting-level').textContent) && /Sound is on/.test(document.querySelector('[data-action="sound.mute"]').textContent));
+    check('Volume changes made elsewhere update the open panel', true);
+    await current.evaluate(() => { __tv.audio.volume = 55; __tv.audio.muted = true; sessionStorage.setItem('__tvAudio', JSON.stringify({ volume: 55, muted: true })); });
+    await current.reload(); await ready(); await group('samsung'); await act('samsung.sound'); await current.waitForSelector('[data-action="sound.volume"]');
+    check('Sound reads the TV again after a reload', await current.evaluate(() => /55/.test(document.querySelector('.setting-level').textContent) && /Sound is muted/.test(document.querySelector('[data-action="sound.mute"]').textContent)));
+    await nav('back');
+    check('Leaving Sound removes the volume listener and returns to Samsung', await current.evaluate(() => __tv.audio.listener === null) && (await state()).settingsGroup === 'samsung' && (await state()).focusAction === 'samsung.sound');
+    await act('samsung.network'); await current.waitForSelector('.section-network .is-info');
+    let net = (await lines()).join('|');
+    check('Wi-Fi network shows connection, IP, MAC, DNS, gateway, SSID, signal and name', ['Wi-Fi', '192.168.1.20', 'AA:BB:CC:00:11:22', '192.168.1.1', 'HomeNet', '4 of 5', 'Living room Frame'].every(v => net.includes(v)), net);
+    check('Read-only network lines are skipped by remote focus', (await state()).focusAction === 'settings.back');
+    await nav('back'); await closePage(); await page({ netMode: 'ethernet' }); await group('samsung'); await act('samsung.network'); await current.waitForSelector('.section-network .is-info');
+    net = (await lines()).join('|');
+    check('Ethernet omits the Wi-Fi lines whose getters throw', net.includes('Ethernet') && net.includes('192.168.1.20') && !net.includes('HomeNet') && !net.includes('Signal'), net);
+    await closePage(); await page({ netMode: 'offline' }); await group('samsung'); await act('samsung.network'); await current.waitForSelector('.section-network .is-info');
+    net = (await lines()).join('|');
+    check('No connection shows only the connection state', net.includes('Not connected') && !net.includes('192.168') && !net.includes('Living room'), net);
+    await nav('back'); await act('samsung.system'); await current.waitForSelector('.section-system .is-info');
+    const sys = (await lines()).join('|');
+    check('TV information shows model, firmware, panel and HDR', ['QA50LS03T', 'QE50LS03TAUXXU', 'T-TKP7AKUC-1234', '4K UHD', 'Supported'].every(v => sys.includes(v)), sys);
+    check('TV information never reads or shows the DUID', !(await text()).includes('PRIVATE-DUID') && await current.evaluate(() => __tv.duidCalls) === 0);
+    await current.screenshot({ path: out + 'tv-information.png' });
+    await closePage(); await page({ noTvSettings: true }); await group('samsung');
+    for (const [action, what] of [['samsung.sound', 'Sound control'], ['samsung.network', 'Network information'], ['samsung.system', 'TV information']]) {
+      await act(action); await current.waitForSelector('[data-action="panel.retry"]');
+      check(what + ' reports unavailable when the API is absent', (await text()).includes(what + ' is unavailable on this TV.') && !(await current.locator('[data-action="sound.volume"]').count()), await text());
+      await nav('back');
+      check(what + ' unavailable state stays escapable', (await state()).settingsGroup === 'samsung');
+    }
+    await closePage(); await page({ audioCapability: false }); await group('samsung'); await act('samsung.sound'); await current.waitForSelector('[data-action="panel.retry"]');
+    check('A false tv.audio capability hides the sound controls', (await text()).includes('Sound control is unavailable on this TV.') && await current.evaluate(() => !document.querySelector('[data-action="sound.volume"]')));
+    await closePage(); await page({ audioFails: true }); await group('samsung'); await act('samsung.sound'); await current.waitForSelector('[data-action="panel.retry"]');
+    check('A throwing audio API shows an error, not a crash', (await text()).includes('could not read the volume'));
+    await closePage(); await page({ mock: false }); await group('samsung'); await act('samsung.network'); await current.waitForSelector('[data-action="panel.retry"]');
+    check('Browser preview says the TV is needed', (await text()).includes('Open CleanFrame on the TV'));
+  });
   await run('Real catalogue and native launch boundary', async () => {
     await page(); await library();
     const names = await current.locator('[data-action^="apps.open."] .label').allTextContents();
@@ -471,9 +560,6 @@ try {
     await current.evaluate(() => window.dispatchEvent(new Event('focus'))); await group('samsung'); await act('samsung.home');
     await current.waitForFunction(() => __tv.calls.length === 4);
     check('Samsung escape keeps CSFS target', (await current.evaluate(() => __tv.calls.at(-1))).id === 'com.samsung.tv.csfs');
-    await current.evaluate(() => window.dispatchEvent(new Event('focus'))); await group('samsung'); await act('samsung.settings');
-    await current.waitForFunction(() => __tv.calls.length === 5);
-    check('TV settings keeps installed target', (await current.evaluate(() => __tv.calls.at(-1))).id === 'com.samsung.tv.coba.setting');
     await current.evaluate(() => { window.dispatchEvent(new Event('focus')); __tv.launchFailure = true; });
     await scene('home'); await act('home.app.netflix'); await current.waitForFunction(() => ShoreQA.where().view === 'message');
     check('Launch failure is shown', /could not|unavailable|try again/i.test(await current.locator('#stage').innerText()));
@@ -732,7 +818,7 @@ try {
     check('Rotation Back restores its Background row', (await state()).settingsGroup === 'background' && (await state()).focusAction === 'background.rotation', await call('where'));
     await group('samsung');
     const samsungActions = await call('actions');
-    check('Samsung group shows both native actions', samsungActions.includes('samsung.home') && samsungActions.includes('samsung.settings'));
+    check('Samsung group shows the Samsung Home action and no dead TV settings row', samsungActions.includes('samsung.home') && !samsungActions.includes('samsung.settings'));
   });
   await run('Settings focus never changes the applied Home', async () => {
     await page();
