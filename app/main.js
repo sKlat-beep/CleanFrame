@@ -902,7 +902,10 @@
     if (id === 'editor') openEditor('settings');
     else openAppearance(id);
   }
-  var DETAIL_NAMES = { background: 'Background', layout: 'Layout', typography: 'Typography', focus: 'Focus', rotation: 'Rotation', samsung: 'Samsung', inputs: 'Inputs' };
+  var DETAIL_NAMES = { background: 'Background', layout: 'Layout', typography: 'Typography', focus: 'Focus', rotation: 'Rotation', samsung: 'Samsung', inputs: 'Inputs', sound: 'Sound', network: 'Network', system: 'TV information' };
+  var TV_PANELS = ['sound', 'network', 'system'];
+  function isPanel(group) { return TV_PANELS.indexOf(group) >= 0; }
+  function backName(t) { return t.group === 'rotation' ? 'Background' : t.group === 'inputs' || isPanel(t.group) ? 'Samsung' : 'Settings'; }
   function choice(axis, value, disabled) {
     return { action: axis === 'mode' ? 'rotation.' + value : 'choice.' + axis + '.' + value, axis: axis, value: value, disabled: !!disabled,
       label: axis === 'font' ? FONTS[value].name : axis === 'mode' ? MODES.filter(function (m) { return m.id === value; })[0].name : value === 'both' ? 'Both' : VALUE_NAMES[value] };
@@ -910,6 +913,7 @@
   function detailSections(t) {
     var flat = S.c.bg !== 'photo', inactive = !materialApplies();
     function options(axis, values, disabled) { return values.map(function (value) { return choice(axis, value, disabled); }); }
+    if (isPanel(t.group)) return panelSections(t);
     if (t.group === 'inputs') return [{ id: 'inputs', title: '', items: t.inputs.length ? t.inputs.map(function (input) {
       return { action: 'input.' + input.number, label: input.name, description: input.active ? 'Active' : input.connected ? 'Connected' : 'Disconnected — may be asleep' };
     }) : [{ action: 'inputs.retry', label: t.loading ? 'Loading inputs…' : 'Try again', disabled: t.loading }],
@@ -935,14 +939,16 @@
       reason: flat ? 'Choose Photo in Background to use rotation.' : 'Timed changes pause while Settings or another panel is open.' }];
     return [{ id: 'samsung', title: '', items: [
       { action: 'samsung.home', label: 'Samsung Home', description: 'Open Samsung’s Home screen' },
-      { action: 'samsung.settings', label: 'TV settings', description: 'Picture, sound and network settings' },
-      { action: 'samsung.inputs', label: 'Inputs', description: 'Choose an HDMI input' }
+      { action: 'samsung.inputs', label: 'Inputs', description: 'Choose an HDMI input' },
+      { action: 'samsung.sound', label: 'Sound', description: 'Volume and mute' },
+      { action: 'samsung.network', label: 'Network', description: 'Connection details' },
+      { action: 'samsung.system', label: 'TV information', description: 'Model and firmware' }
     ] }];
   }
   function detailRows(t) {
-    var rows = [[{ action: 'settings.back', label: t.group === 'rotation' ? 'Background' : t.group === 'inputs' ? 'Samsung' : 'Settings' }]];
+    var rows = [[{ action: 'settings.back', label: backName(t) }]];
     detailSections(t).forEach(function (section) {
-      var enabled = section.items.filter(function (item) { return !item.disabled; });
+      var enabled = section.items.filter(function (item) { return !item.disabled && !item.info; });
       if (section.horizontal && enabled.length) rows.push(enabled);
       else enabled.forEach(function (item) { rows.push([item]); });
     });
@@ -978,7 +984,51 @@
   function openInputs() {
     openAppearance('inputs'); var t = top(); t.inputs = []; loadInputs(t);
   }
-  function detailBack() { cancelLook(); S.err = null; pop(); FrameDevice.cancelSource(); }
+  function panelSections(t) {
+    var d = t.data, items;
+    if (!d) return [{ id: t.group, title: '', items: [{ action: 'panel.retry', label: t.loading ? 'Reading from the TV…' : 'Try again', disabled: t.loading, noArrow: true }], reason: t.panelError || '' }];
+    if (t.group === 'sound') {
+      items = [{ action: 'sound.volume', label: 'Volume', slider: true, level: d.volume, noArrow: true },
+        { action: 'sound.mute', label: 'Mute', description: d.muted ? 'Sound is muted' : 'Sound is on', noArrow: true }];
+      if (d.output) items.push({ action: 'info.output', label: 'Audio output', value: d.output, info: true, noArrow: true });
+    } else items = d.lines.map(function (line, i) { return { action: 'info.' + i, label: line.label, value: line.value, info: true, noArrow: true }; });
+    return [{ id: t.group, title: '', items: items, reason: t.notice || '' }];
+  }
+  function loadPanel(t) {
+    var read = t.group === 'sound' ? FrameDevice.audio : t.group === 'network' ? FrameDevice.network : FrameDevice.info;
+    t.loading = true; t.panelError = null;
+    read(function (err, data) {
+      if (top() !== t) return;
+      t.loading = false; t.panelError = err ? err.message : null;
+      if (!err) { t.data = data; t.notice = ''; }
+      if (!err && t.group === 'sound' && !t.stopListen) t.stopListen = FrameDevice.audioListen(function () {
+        if (top() !== t || t.loading) return;
+        FrameDevice.audio(function (e, fresh) { if (top() === t && !e) { t.data = fresh; after(); } });
+      });
+      after();
+    });
+  }
+  function openPanel(group) { openAppearance(group); var t = top(); t.data = null; t.notice = ''; loadPanel(t); }
+  function stopPanel(t) { if (t && t.stopListen) { t.stopListen(); t.stopListen = null; } }
+  function nudgeVolume(t, step) {
+    var d = t.data, level;
+    if (!d) return;
+    level = clamp(d.volume + step, 0, 100);
+    if (level === d.volume) return;
+    FrameDevice.setVolume(level, function (err) {
+      if (err) { t.notice = err.message; return; }
+      d.volume = level; t.notice = '';
+    });
+  }
+  function toggleMute(t) {
+    var d = t.data;
+    if (!d) return;
+    FrameDevice.setMute(!d.muted, function (err) {
+      if (err) { t.notice = err.message; return; }
+      d.muted = !d.muted; t.notice = '';
+    });
+  }
+  function detailBack() { stopPanel(top()); cancelLook(); S.err = null; pop(); FrameDevice.cancelSource(); }
   function detailOk(t, item) {
     var patch = {}, error = S.lookError;
     if (item.action === 'settings.back') { detailBack(); return; }
@@ -992,9 +1042,13 @@
     else if (item.action === 'background.wallpaper') openWallpaper();
     else if (item.action === 'background.rotation') openAppearance('rotation');
     else if (item.action === 'samsung.home') perform('Samsung Home', FrameDevice.home);
-    else if (item.action === 'samsung.settings') perform('TV settings', FrameDevice.settings);
     else if (item.action === 'samsung.inputs') openInputs();
     else if (item.action === 'inputs.retry') loadInputs(t);
+    else if (item.action === 'samsung.sound') openPanel('sound');
+    else if (item.action === 'samsung.network') openPanel('network');
+    else if (item.action === 'samsung.system') openPanel('system');
+    else if (item.action === 'panel.retry') loadPanel(t);
+    else if (item.action === 'sound.mute') toggleMute(t);
     else if (item.action.indexOf('input.') === 0) perform(item.label, function (done) {
       FrameDevice.setSource(Number(item.action.slice(6)), function (err) {
         t.refreshInputs = true;
@@ -1008,7 +1062,7 @@
       var axis = { background: 'bg', layout: 'layout', typography: 'font', focus: 'focus', rotation: 'mode' }[t.group];
       rows.forEach(function (items) { items.forEach(function (item) {
         if (item.action === t.f.action) exists = true;
-        if (item.axis === axis && item.value === S.c[axis]) applied = item;
+        if (axis && item.axis === axis && item.value === S.c[axis]) applied = item;
       }); });
       if (!exists) detailFocus(t, applied || (rows[1] || rows[0])[0], 0);
       if (t.f.column === undefined) t.f.column = detailLocation(t).column;
@@ -1017,6 +1071,7 @@
       var at = detailLocation(t), row = at.row, column = at.column;
       if (k === 'back') { detailBack(); return; }
       if (k === 'ok') { detailOk(t, at.item); return; }
+      if ((k === 'left' || k === 'right') && at.item.slider) { nudgeVolume(t, k === 'left' ? -5 : 5); return; }
       if (k === 'up' || k === 'down') {
         row = clamp(row + (k === 'up' ? -1 : 1), 0, at.rows.length - 1);
         column = Math.min(t.f.column || 0, at.rows[row].length - 1);
@@ -1528,7 +1583,7 @@
         + ' data-z="detail" data-i="0" data-id="' + item.action + '" data-action="' + item.action + '">' + inner
         + (item.axis ? '<span class="setting-tick" aria-hidden="true">' + (applied ? icon('check') : '') + '</span>' : '') + '</button>';
     }
-    setHTML(appearanceBack, command({ action: 'settings.back', label: t.group === 'rotation' ? 'Background' : t.group === 'inputs' ? 'Samsung' : 'Settings' }, icon('left') + '<span>' + (t.group === 'rotation' ? 'Background' : t.group === 'inputs' ? 'Samsung' : 'Settings') + '</span>', 'setting-back'));
+    setHTML(appearanceBack, command({ action: 'settings.back', label: backName(t) }, icon('left') + '<span>' + backName(t) + '</span>', 'setting-back'));
     setHTML(appearanceRows, detailSections(t).map(function (section) {
       return '<section class="setting-section' + (section.horizontal ? ' is-horizontal' : '') + ' section-' + section.id + '">'
         + (section.title ? '<h3 class="setting-label" id="setting-' + section.id + '">' + section.title + '</h3>' : '')
@@ -1540,8 +1595,10 @@
             : '<img class="setting-swatch" src="' + WP + S.c.wall + '-thumb.jpg" alt="">';
           body += '<span class="setting-copy"><span class="setting-name">' + esc(item.label) + '</span>'
             + (item.description ? '<span class="setting-description">' + esc(item.description) + '</span>' : '') + '</span>';
-          if (!item.axis) body += icon('right', 'setting-forward');
-          return command(item, body, item.description ? 'has-description' : '');
+          if (item.info) body += '<span class="setting-value">' + esc(item.value) + '</span>';
+          if (item.slider) body += '<span class="setting-meter" aria-hidden="true"><span style="width:' + item.level + '%"></span></span><span class="setting-value setting-level">' + item.level + '</span>';
+          if (!item.axis && !item.noArrow) body += icon('right', 'setting-forward');
+          return command(item, body, (item.description ? 'has-description' : '') + (item.info ? ' is-info' : '') + (item.slider ? ' is-slider' : ''));
         }).join('') + '</div>'
         + (section.reason ? '<p class="setting-reason">' + esc(section.reason) + '</p>' : '') + '</section>';
     }).join(''));
@@ -1551,8 +1608,8 @@
         + command({ action: 'settings.retry', label: 'Try again' }, '<span>Try again</span>', 'setting-retry');
     }
     setHTML(appearanceStatus, status);
-    hint = selected.disabled ? '' : selected.action === 'settings.back' ? 'Return to ' + (t.group === 'rotation' ? 'Background' : t.group === 'inputs' ? 'Samsung' : 'Settings') : selected.action === 'settings.retry' ? 'Retry this change' : selected.axis ? 'Apply selected setting' : selected.action === 'background.wallpaper' ? 'Choose a wallpaper' : selected.action === 'background.rotation' ? 'Choose a rotation interval' : 'Open on the TV';
-    setHTML(appearanceDesc, hint ? '<span class="remote-key">OK</span><span>' + esc(hint) + '</span>' : '');
+    hint = selected.disabled ? '' : selected.action === 'settings.back' ? 'Return to ' + backName(t) : selected.action === 'settings.retry' ? 'Retry this change' : selected.axis ? 'Apply selected setting' : selected.action === 'background.wallpaper' ? 'Choose a wallpaper' : selected.action === 'background.rotation' ? 'Choose a rotation interval' : selected.slider ? 'Left and right change the volume' : selected.action === 'sound.mute' ? 'Turn mute on or off' : selected.action === 'panel.retry' ? 'Read this from the TV again' : /^samsung\.(sound|network|system)$/.test(selected.action) ? 'Open this page' : 'Open on the TV';
+    setHTML(appearanceDesc, hint ? '<span class="remote-key">' + (selected.slider ? 'Left / Right' : 'OK') + '</span><span>' + esc(hint) + '</span>' : '');
   }
   function renderWallpaper(t) {
     V.wallpaper.norm(t);
@@ -1916,11 +1973,12 @@
   function after() {
     norm(); var t = top();
     if (t.group === 'inputs' && t.refreshInputs && !t.loading && !document.hidden) { t.refreshInputs = false; loadInputs(t); }
+    if (isPanel(t.group) && t.refreshPanel && !t.loading && !document.hidden) { t.refreshPanel = false; loadPanel(t); }
     render(); syncRotation();
   }
-  function refreshInputsOnReturn() { var t = top(); if (t.group === 'inputs' && !t.loading) t.refreshInputs = true; }
+  function refreshInputsOnReturn() { var t = top(); if (t.group === 'inputs' && !t.loading) t.refreshInputs = true; if (isPanel(t.group) && !t.loading) t.refreshPanel = true; }
   function goScene(name) {
-    FrameDevice.cancelSource();
+    FrameDevice.cancelSource(); stopPanel(top());
     if (top().id === 'wallpaper') cancelWallpaperTimer(top());
     S.stack = [S.stack[0]]; S.stack[0].f.zone = 'apps'; clearSession(); restoreLook();
     if (name === 'apps') openApps();

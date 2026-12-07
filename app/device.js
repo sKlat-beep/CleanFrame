@@ -116,7 +116,6 @@
     } catch (err) { finish(failure(err)); }
   }
   function home(done) { launchApp('com.samsung.tv.csfs', done); }
-  function settings(done) { launchApp('com.samsung.tv.coba.setting', done); }
   function apps(done) {
     if (!api()) { unavailable(done); return; }
     // Large installed catalogues can take longer than a launch response.
@@ -139,5 +138,99 @@
       }, function (err) { finish(failure(err)); });
     } catch (err) { finish(failure(err)); }
   }
-  window.FrameDevice = { launch: launch, launchApp: launchApp, art: art, home: home, settings: settings, apps: apps, sources: sources, setSource: setSource, cancelSource: cancelSource };
+  /* Self-probing TV settings. Each adapter checks that its API exists, then guards every call, so a TV that lacks or rejects one
+     shows an "unavailable" state for that section only. Callbacks are (error, value) like the adapters above. */
+  function missing(done, what) {
+    if (!window.tizen && !window.webapis) { unavailable(done); return; }
+    done({ message: what + ' is unavailable on this TV.', detail: 'This TV does not offer it to apps.' });
+  }
+  function readFailure(what, err) { return { message: 'The TV could not read ' + what + '.', detail: err && (err.message || err.name) || '' }; }
+  function tvAudio() {
+    var a = window.tizen && window.tizen.tvaudiocontrol;
+    return a && typeof a.getVolume === 'function' && typeof a.setVolume === 'function' ? a : null;
+  }
+  function audioSupported() {
+    // An absent or throwing capability check does not prove the API is missing; the calls below are guarded too.
+    try {
+      var sys = window.tizen.systeminfo;
+      if (sys && typeof sys.getCapability === 'function') return sys.getCapability('http://tizen.org/feature/tv.audio') !== false;
+    } catch (err) { /* Probe the API itself instead. */ }
+    return true;
+  }
+  function audio(done) {
+    var a = tvAudio();
+    if (!a || !audioSupported()) { missing(done, 'Sound control'); return; }
+    try {
+      var volume = Number(a.getVolume()), info = { volume: Math.max(0, Math.min(100, Math.round(volume))), muted: false, output: '' };
+      if (!isFinite(volume)) { done(readFailure('the volume')); return; }
+      try { if (typeof a.isMute === 'function') info.muted = !!a.isMute(); } catch (err) { /* Mute state is optional. */ }
+      try { if (typeof a.getOutputMode === 'function') info.output = String(a.getOutputMode() || ''); } catch (err) { /* Output format is optional. */ }
+      done(null, info);
+    } catch (err) { done(readFailure('the volume', err)); }
+  }
+  function setVolume(value, done) {
+    var a = tvAudio();
+    if (!a) { missing(done, 'Sound control'); return; }
+    try { a.setVolume(Math.max(0, Math.min(100, Math.round(value)))); done(null); }
+    catch (err) { done({ message: 'The TV did not change the volume.', detail: err && (err.message || err.name) || '' }); }
+  }
+  function setMute(on, done) {
+    var a = tvAudio();
+    if (!a || typeof a.setMute !== 'function') { missing(done, 'Mute'); return; }
+    try { a.setMute(!!on); done(null); }
+    catch (err) { done({ message: 'The TV did not change mute.', detail: err && (err.message || err.name) || '' }); }
+  }
+  function audioListen(callback) {
+    var a = tvAudio();
+    if (!a || typeof a.setVolumeChangeListener !== 'function') return function () {};
+    try { a.setVolumeChangeListener(function (volume) { try { callback(volume); } catch (err) { /* Ignore listener faults. */ } }); }
+    catch (err) { return function () {}; }
+    return function () { try { if (typeof a.unsetVolumeChangeListener === 'function') a.unsetVolumeChangeListener(); } catch (err) { /* Already removed. */ } };
+  }
+  // A getter that throws (InvalidStateError when not connected) or returns nothing simply leaves its line out.
+  function grab(fn) {
+    try { var value = fn(); return value === undefined || value === null || value === '' ? null : value; }
+    catch (err) { return null; }
+  }
+  function network(done) {
+    var net = window.webapis && window.webapis.network;
+    if (!net || typeof net.getActiveConnectionType !== 'function') { missing(done, 'Network information'); return; }
+    var type = grab(function () { return net.getActiveConnectionType(); }), lines = [], names = ['Not connected', 'Wi-Fi', 'Mobile', 'Ethernet'];
+    if (type === null) { done(readFailure('the network connection')); return; }
+    lines.push({ label: 'Connection', value: names[type] || 'Unknown' });
+    if (type !== 0) {
+      [['TV name', 'getTVName'], ['IP address', 'getIp'], ['MAC address', 'getMac'], ['DNS', 'getDns'], ['Gateway', 'getGateway']].forEach(function (pair) {
+        var value = typeof net[pair[1]] === 'function' ? grab(function () { return net[pair[1]](); }) : null;
+        if (value !== null) lines.push({ label: pair[0], value: String(value) });
+      });
+    }
+    if (type === 1) {
+      var ssid = typeof net.getWiFiSsid === 'function' ? grab(function () { return net.getWiFiSsid(); }) : null;
+      var level = typeof net.getWiFiSignalStrengthLevel === 'function' ? grab(function () { return net.getWiFiSignalStrengthLevel(); }) : null;
+      if (ssid !== null) lines.push({ label: 'Wi-Fi network', value: String(ssid) });
+      if (typeof level === 'number' && level >= 1 && level <= 5) lines.push({ label: 'Signal', value: level + ' of 5' });
+    }
+    done(null, { lines: lines });
+  }
+  // The DUID (a private device identifier) is deliberately never read or shown.
+  function info(done) {
+    var prod = window.webapis && window.webapis.productinfo, av = window.webapis && window.webapis.avinfo, lines = [];
+    if (!prod && !av) { missing(done, 'TV information'); return; }
+    function text(label, method) {
+      var value = prod && typeof prod[method] === 'function' ? grab(function () { return prod[method](); }) : null;
+      if (value !== null) lines.push({ label: label, value: String(value) });
+    }
+    text('Model', 'getModel'); text('Model code', 'getRealModel'); text('Firmware', 'getFirmware');
+    var panel = [];
+    [['isOledPanelSupported', 'OLED'], ['is8KPanelSupported', '8K'], ['isUdPanelSupported', '4K UHD']].forEach(function (pair) {
+      if (prod && typeof prod[pair[0]] === 'function' && grab(function () { return prod[pair[0]](); }) === true) panel.push(pair[1]);
+    });
+    if (panel.length) lines.push({ label: 'Panel', value: panel.join(', ') });
+    var hdr = av && typeof av.isHdrTvSupport === 'function' ? grab(function () { return av.isHdrTvSupport(); }) : null;
+    if (hdr !== null) lines.push({ label: 'HDR', value: hdr ? 'Supported' : 'Not supported' });
+    if (!lines.length) { done(readFailure('the TV information')); return; }
+    done(null, { lines: lines });
+  }
+  window.FrameDevice = { launch: launch, launchApp: launchApp, art: art, home: home, apps: apps, sources: sources, setSource: setSource, cancelSource: cancelSource,
+    audio: audio, setVolume: setVolume, setMute: setMute, audioListen: audioListen, network: network, info: info };
 }());

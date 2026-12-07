@@ -22,7 +22,7 @@ Settings opens a grouped overview: Background, Layout, Typography, Focus, Apps o
 | Typography | Manrope, Neue Montreal, Mori, Pangram Sans, Geist and Newsreader, when available |
 | Focus | Type or Glass; Soft, Frost or Clear tint material |
 | Apps on Home | Membership and arrangement editor |
-| Samsung | Samsung Home, TV settings and Inputs |
+| Samsung | Samsung Home, Inputs, Sound, Network and TV information |
 
 Up/Down moves between rows. Left/Right moves between choices in a horizontal row. Focus alone changes neither the preview nor saved preferences in these appearance groups. Wallpaper has its own temporary photo preview, described below. OK applies the focused value. A checkmark identifies the applied value; the filled plate identifies remote focus. Applying the current value does not write again.
 
@@ -63,7 +63,7 @@ Art Mode sends an application control to the installed `org.tizen.art-app`, with
 
 This mode comes from [research on Samsung's Art app](https://github.com/TheFab21/ha-samsungtv-smart/blob/master/notes/QN55LS03FAFXZA/ART_MODE_DECOMPILED.md), on another Tizen 9 Frame model. It is an internal Samsung contract, not a documented public Art API. Its visible behaviour on this exact firmware must be confirmed on the TV.
 
-Samsung Home explicitly launches the original `com.samsung.tv.csfs` app, independently of the new Home assignment. The earlier `com.samsung.tv.coba.newhome` component did not open Smart Hub visibly and is no longer the escape target. TV settings still uses `com.samsung.tv.coba.setting`. Exact on-device destinations are recorded in docs/tv-status.md; launch callbacks alone are not visual proof. There is no blind power-key fallback.
+Samsung Home explicitly launches the original `com.samsung.tv.csfs` app, independently of the new Home assignment. The earlier `com.samsung.tv.coba.newhome` component did not open Smart Hub visibly and is no longer the escape target. A former "TV settings" row that launched `com.samsung.tv.coba.setting` was removed: on a retail-signed app that launch reports success but the system Settings app does not come to the foreground, so the row did nothing. The reachable settings are exposed directly instead (Sound, Network, TV information below). Exact on-device destinations are recorded in docs/tv-status.md; launch callbacks alone are not visual proof. There is no blind power-key fallback.
 
 All calls have bounded response handling. A failure leaves CleanFrame usable. No simulated device success views remain. Browser validation cannot confirm the visible Samsung destination.
 
@@ -76,6 +76,16 @@ Settings → Samsung → Inputs opens the HDMI chooser. The adapter reads the TV
 Up/Down selects an input. OK requests that exact source; Back returns to Samsung Settings. Retry after a failed load rereads the available sources. A routing error remains an error, and a failed handoff leaves the launcher usable. Timed-out or cancelled requests cannot start a later routing or viewer action; a native request already sent to the TV may itself be uncancellable.
 
 Selecting a source, opening Samsung’s viewer, seeing the expected HDMI picture and waking a CEC device are separate results. The portable implementation does not import firmware-specific viewer payloads or claim to wake a sleeping device. No input discovery or polling runs during hidden startup.
+
+## TV settings: Sound, Network and TV information
+
+Settings → Samsung also opens three pages that read the TV. Each page probes its API when it opens, so a TV that lacks or rejects one shows "<name> is unavailable on this TV." with a Try again row, and the other pages are unaffected. In the browser preview the message says the TV is needed. Back returns to Samsung. Nothing is polled at startup, and the pages read again when CleanFrame returns to the screen.
+
+- Sound uses `tizen.tvaudiocontrol` and is only shown as usable when `tizen.systeminfo.getCapability('http://tizen.org/feature/tv.audio')` is not false. Volume is a 0 to 100 slider: Left and Right change it in steps of five, without wrapping. Mute toggles with OK. The audio output format (PCM, Dolby and so on) is shown read-only when the TV reports it. The page follows changes made elsewhere through the volume change listener, which is removed when the page closes. The listener reports volume only, so a mute change made elsewhere shows after the next read.
+- Network uses `webapis.network`: connection type, TV name, IP, MAC, DNS, gateway and, on Wi-Fi, network name and signal level out of 5. A getter that throws (for example `InvalidStateError` with no connection, or Wi-Fi getters on Ethernet) leaves its line out. With no connection only the connection state appears.
+- TV information uses `webapis.productinfo` and `webapis.avinfo`: model, model code, firmware, panel (4K UHD, 8K or OLED, when the TV says so) and HDR support. The DUID, a private device identifier, is never read or shown.
+
+Read-only lines are not focusable; remote focus stays on the Back control or the interactive rows. Nothing is written except volume and mute, and no new preference is saved: the TV is the source of truth, so a reload simply reads it again. Picture, sound-mode, output selection, power, network setting, language and reset controls are deliberately absent because no public API exists for them on a retail app.
 
 ## Preferences and wallpaper
 
