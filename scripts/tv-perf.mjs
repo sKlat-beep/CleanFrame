@@ -383,6 +383,10 @@ function experimentCss(parts) {
   const option = parts.find((part) => part.startsWith('--css='));
   return option ? fs.readFileSync(option.slice(6), 'utf8') : '';
 }
+function experimentJs(parts) {
+  const option = parts.find((part) => part.startsWith('--js='));
+  return option ? fs.readFileSync(option.slice(5), 'utf8') : '';
+}
 async function applyCss(page, css) {
   if (css) await page.evaluate(`(function () { var s = document.getElementById('perf-experiment') || document.createElement('style'); s.id = 'perf-experiment'; s.textContent = ${JSON.stringify(css)}; document.head.appendChild(s); })()`);
 }
@@ -436,13 +440,14 @@ async function launchWalk(page, rounds) {
   }
   return { target, rounds };
 }
-async function runScenario(page, name, rounds, withTrace, css) {
+async function runScenario(page, name, rounds, withTrace, css, js) {
   const spec = SCENARIOS[name];
   if (!spec) throw new Error(`Unknown scenario ${name}. Known: ${Object.keys(SCENARIOS).join(', ')}`);
   const prefs = spec.real ? JSON.parse(readJson(path.join(OUT, 'prefs-backup.json')).raw) : scenarioPrefs(spec.layout, spec.count, spec.tiles);
   await page.evaluate(`localStorage.setItem(${JSON.stringify(PREFS)}, ${JSON.stringify(JSON.stringify(prefs))})`);
   await reload(page);
   if (css) { await applyCss(page, css); await sleep(1500); }
+  if (js) { await page.evaluate(js); await sleep(500); }
   const state = await page.evaluate('(function () { var s = ShoreQA.state(); return { layout: s.layout, tiles: s.tiles, apps: s.home.length, watched: s.watched.length, dom: document.getElementsByTagName("*").length }; })()');
   const boot = (await page.evaluate('ShoreQA.perf()')).boot, startAt = await page.evaluate('performance.now()'), before = await counters(page);
   let extra = null, keys = 0, trace = null;
@@ -652,7 +657,7 @@ const commands = {
       await page.send('Performance.enable');
       try {
         for (const name of list) {
-          const result = await runScenario(page, name, rounds, parts.includes('--trace'), experimentCss(parts));
+          const result = await runScenario(page, name, rounds, parts.includes('--trace'), experimentCss(parts), experimentJs(parts));
           console.log(`\n== ${name}: ${JSON.stringify(result.state)} engine work over the run ${JSON.stringify(result.engineWorkMs)}`);
           if (result.extra) console.log(`   ${JSON.stringify(result.extra)}`);
           if (result.drawn) { const { rows, ...drawn } = result.drawn; console.log(`   key to frame drawn (engine trace): ${JSON.stringify(drawn)}`); }
@@ -689,7 +694,8 @@ const commands = {
       const script = what === 'start' ? await applyCssAtStart(page, css) : null;
       try {
         for (let i = 0; i < runs; i++) {
-          if (what !== 'start') await applyCss(page, css);
+          if (what !== 'start' && parts.includes('--reload')) await reload(page);
+          if (what !== 'start') { await applyCss(page, css); const js = experimentJs(parts); if (js) await page.evaluate(js); if (css || js) await sleep(1200); }
           const run = await traced(page, async () => { if (what === 'start') await reload(page); else for (const key of sequence) await step(page, key, gap); }, parts.includes('--invalidations') ? `${TRACE_CATEGORIES},disabled-by-default-devtools.timeline.invalidationTracking,disabled-by-default-blink.invalidation,disabled-by-default-cc.debug` : TRACE_CATEGORIES);
           const file = path.join(OUT, `trace-${what}-${stamp()}.json`);
           fs.writeFileSync(file, JSON.stringify({ traceEvents: run.events }));
