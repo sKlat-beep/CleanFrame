@@ -279,7 +279,7 @@ function summarise(entries) {
 }
 /* ---------- Engine trace: the only trustworthy record on this engine of when a frame was actually drawn ---------- */
 const TRACE_CATEGORIES = 'cc,viz,gpu,blink,devtools.timeline';
-async function traced(page, run) {
+async function traced(page, run, categories = TRACE_CATEGORIES) {
   const events = [];
   let complete = null;
   const finished = new Promise((resolve) => { complete = resolve; });
@@ -287,7 +287,7 @@ async function traced(page, run) {
     if (message.method === 'Tracing.dataCollected') events.push(...message.params.value);
     if (message.method === 'Tracing.tracingComplete') complete();
   });
-  await page.send('Tracing.start', { transferMode: 'ReportEvents', categories: TRACE_CATEGORIES });
+  await page.send('Tracing.start', { transferMode: 'ReportEvents', categories });
   let value;
   try { value = await run(); }
   finally { await page.send('Tracing.end'); await Promise.race([finished, sleep(90000)]); }
@@ -690,7 +690,7 @@ const commands = {
       try {
         for (let i = 0; i < runs; i++) {
           if (what !== 'start') await applyCss(page, css);
-          const run = await traced(page, async () => { if (what === 'start') await reload(page); else for (const key of sequence) await step(page, key, gap); });
+          const run = await traced(page, async () => { if (what === 'start') await reload(page); else for (const key of sequence) await step(page, key, gap); }, parts.includes('--invalidations') ? `${TRACE_CATEGORIES},disabled-by-default-devtools.timeline.invalidationTracking,disabled-by-default-blink.invalidation,disabled-by-default-cc.debug` : TRACE_CATEGORIES);
           const file = path.join(OUT, `trace-${what}-${stamp()}.json`);
           fs.writeFileSync(file, JSON.stringify({ traceEvents: run.events }));
           console.log(JSON.stringify(what === 'start' ? startSummary(run.events) : (({ rows, ...rest }) => rest)(drawLatencies(run.events))));
