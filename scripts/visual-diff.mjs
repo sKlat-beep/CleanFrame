@@ -19,7 +19,10 @@ const CATALOG = IDS.map((id, i) => ({ id, name: NAMES[i], show: true, iconPath: 
   [['rJeHak5zRg.Spotify', 'Spotify'], ['5b8c3eb16b.BeamCTVDev', 'HBO Max'], ['AbCdEf1234.FamilyApp', 'Family App']].map(([id, name]) => ({ id, name, show: true, iconPath: '' })),
   EXTRA_30.map((id, i) => ({ id, name: 'Test app ' + String(i).padStart(2, '0'), show: true, iconPath: '' })));
 // Software rasterisation and a fixed colour profile, so blur and compositing round the same way on every run.
-const RENDER_ARGS = (process.env.VD_ARGS ?? '--disable-gpu --force-color-profile=srgb').split(' ').filter(Boolean);
+// The target TVs draw text without subpixel (LCD) smoothing: a probe on the reference TV found no coloured fringe pixels
+// even on an opaque surface. Desktop Chromium uses it on opaque layers only, so without this flag a change that moves
+// a layer boundary would show up here as a text difference that the TV cannot have.
+const RENDER_ARGS = (process.env.VD_ARGS ?? '--disable-gpu --force-color-profile=srgb --disable-lcd-text').split(' ').filter(Boolean);
 const WATCHED = ['netflix', 'youtube', 'primevideo', 'applemusic'];
 
 // Fixed values for the Sound, Network and TV information pages, and a catalogue that answers at once.

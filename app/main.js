@@ -7,25 +7,22 @@
      list in memory and saves it while the launcher is idle or hidden, so a measured moment never contains a save.
      Every entry is append-only: t is the kind, at is milliseconds since the page started, b is this start's boot
      number (a new number means a cold start) and w is the wall clock. docs/testing.md explains the readback. */
-  var PERF_FLAG = 'cleanframe.perf', PERF_LOG = 'cleanframe.perf.log.v1', PERF_MAX = 600;
+  var PERF_FLAG = 'cleanframe.perf', PERF_LOG = 'cleanframe.perf.log.v1', PERF_KEEP = { key: 250, long: 100, other: 250 };
   var perfOn = false, perfBoot = String(Date.now()) + '-' + Math.floor(Math.random() * 1e6), perfBuf = [], perfSaveTimer = 0, perfHiddenAt = 0, perfT = {};
   try { perfOn = window.localStorage.getItem(PERF_FLAG) === '1' && !!window.performance && typeof window.performance.now === 'function'; } catch (perfError) { perfOn = false; }
   function perfNow() { return Math.round(window.performance.now() * 10) / 10; }
   function perfSince(start) { return Math.round((window.performance.now() - start) * 10) / 10; }
   function perfSave() {
-    var all, raw, extra;
+    var all, raw, kept;
     clearTimeout(perfSaveTimer);
     if (!perfOn || !perfBuf.length) return;
     try {
       raw = window.localStorage.getItem(PERF_LOG); all = raw ? JSON.parse(raw) : [];
       if (!Array.isArray(all)) all = [];
       all = all.concat(perfBuf);
-      /* Key presses are plentiful and starts are rare, so a full log gives up its oldest key entries first. */
-      if (all.length > PERF_MAX) {
-        extra = all.length - PERF_MAX;
-        all = all.filter(function (entry) { if (extra > 0 && entry.t === 'key') { extra--; return false; } return true; });
-        if (all.length > PERF_MAX) all = all.slice(all.length - PERF_MAX);
-      }
+      /* Each kind keeps its own newest entries, so a burst of key presses or long tasks cannot crowd out the rare starts. */
+      kept = { key: 0, long: 0, other: 0 };
+      all = all.reverse().filter(function (entry) { var kind = entry.t === 'key' || entry.t === 'long' ? entry.t : 'other'; kept[kind]++; return kept[kind] <= PERF_KEEP[kind]; }).reverse();
       window.localStorage.setItem(PERF_LOG, JSON.stringify(all));
     } catch (err) { /* A full or blocked store loses timings only. */ }
     perfBuf = [];

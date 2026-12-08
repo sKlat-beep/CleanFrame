@@ -449,6 +449,8 @@ async function runScenario(page, name, rounds, withTrace, css, js) {
   if (css) { await applyCss(page, css); await sleep(1500); }
   if (js) { await page.evaluate(js); await sleep(500); }
   const state = await page.evaluate('(function () { var s = ShoreQA.state(); return { layout: s.layout, tiles: s.tiles, apps: s.home.length, watched: s.watched.length, dom: document.getElementsByTagName("*").length }; })()');
+  /* Each scripted run starts from an empty recorder log, so its entries cannot be crowded out by earlier runs. */
+  await page.evaluate(`localStorage.removeItem(${JSON.stringify(LOG)})`);
   const boot = (await page.evaluate('ShoreQA.perf()')).boot, startAt = await page.evaluate('performance.now()'), before = await counters(page);
   let extra = null, keys = 0, trace = null;
   async function drive() {
