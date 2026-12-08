@@ -74,7 +74,9 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 .util-focus-label.is-on{opacity:1}
 
 /* ---------- Glass Dock ---------- */
-.dock{position:absolute;left:208px;top:676px;width:1504px;height:232px}
+/* The dock is stacked above the Home controls for the reason given at .l-grid .gh: they never overlap, and the engine
+   otherwise moves the controls to a new layer and back around every dock animation. */
+.dock{position:absolute;z-index:4;left:208px;top:676px;width:1504px;height:232px}
 .mat{position:absolute;left:0;top:0;right:0;bottom:0;border-radius:48px;overflow:hidden;transform:translateZ(0)}
 .mat-img{position:absolute;left:0;top:0;width:1920px;height:1080px;max-width:none;object-fit:cover;object-position:50% 50%}
 .mat-scrim{position:absolute;left:0;top:0;width:1920px;height:520px;background:linear-gradient(to bottom,rgba(4,10,12,0),rgba(4,10,12,.42) 70%,rgba(4,10,12,.52))}
@@ -164,7 +166,10 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 .bg-photo.lc-2 .ph-col{background:linear-gradient(to right,rgba(10,8,6,.28) 0,rgba(10,8,6,.28) 600px,rgba(10,8,6,0) 1040px)}
 .bg-photo.lc-3 .ph-col{background:linear-gradient(to right,rgba(10,8,6,.32) 0,rgba(10,8,6,.32) 600px,rgba(10,8,6,0) 1040px)}
 .ph-scene{position:absolute;left:0;top:0;width:1920px;height:1080px;pointer-events:none}
-.l-list .ph-scene{display:block}
+/* The List scene is stacked above the Home controls for the same reason. What was drawn over the scene before still
+   is, in the same order: the focused app's name, the fading copy of the scene during a mode change, the status line. */
+.l-list .ph-scene{display:block;z-index:4}
+.l-list .app-focus-name{z-index:5}
 .ph-list{position:absolute;z-index:2;left:112px;top:72px;width:1200px;height:944px;overflow:hidden;pointer-events:auto;-webkit-mask-image:linear-gradient(to bottom,rgba(0,0,0,0.0000) 0px,rgba(0,0,0,0.0156) 20.5px,rgba(0,0,0,0.0625) 41px,rgba(0,0,0,0.1406) 61.5px,rgba(0,0,0,0.2500) 82px,rgba(0,0,0,0.3906) 102.5px,rgba(0,0,0,0.5625) 123px,rgba(0,0,0,0.7656) 143.5px,rgba(0,0,0,1.0000) 164px,#000 788px,rgba(0,0,0,0.7656) 807.5px,rgba(0,0,0,0.5625) 827px,rgba(0,0,0,0.3906) 846.5px,rgba(0,0,0,0.2500) 866px,rgba(0,0,0,0.1406) 885.5px,rgba(0,0,0,0.0625) 905px,rgba(0,0,0,0.0156) 924.5px,rgba(0,0,0,0.0000) 944px);mask-image:linear-gradient(to bottom,rgba(0,0,0,0.0000) 0px,rgba(0,0,0,0.0156) 20.5px,rgba(0,0,0,0.0625) 41px,rgba(0,0,0,0.1406) 61.5px,rgba(0,0,0,0.2500) 82px,rgba(0,0,0,0.3906) 102.5px,rgba(0,0,0,0.5625) 123px,rgba(0,0,0,0.7656) 143.5px,rgba(0,0,0,1.0000) 164px,#000 788px,rgba(0,0,0,0.7656) 807.5px,rgba(0,0,0,0.5625) 827px,rgba(0,0,0,0.3906) 846.5px,rgba(0,0,0,0.2500) 866px,rgba(0,0,0,0.1406) 885.5px,rgba(0,0,0,0.0625) 905px,rgba(0,0,0,0.0156) 924.5px,rgba(0,0,0,0.0000) 944px)}
 .ph-rows{position:absolute;left:0;top:0;width:1200px;transition:transform var(--t) var(--ease);will-change:transform}
 .ph-row{position:absolute;left:0;top:0;width:1200px;height:128px;transition:transform var(--t) var(--ease)}
@@ -189,6 +194,12 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 .ph-plate.is-outgoing{opacity:0}
 .ph-plate.is-preparing{opacity:0!important;transition:none!important}
 .ph-field{position:absolute;left:0;top:0;width:1920px;height:1080px;transform:translate3d(-112px,0,0)}
+/* Each List plate shows a window onto a full-stage image that is moved to keep it registered with the photo. Without
+   the hint the engine threw away the image's painted tiles on every move and painted them again, about half a second
+   of work per arrow press. Tint scales the image, and a hinted layer would be shown as a scaled copy, so Tint keeps
+   the original behaviour. */
+.ph-scene .ph-field{will-change:transform}
+.m-tint .ph-scene .ph-field{will-change:auto}
 .ph-field-img{position:absolute;left:0;top:0;width:1920px;height:1080px;max-width:none;object-fit:cover;object-position:50% 50%}
 .ph-veil{position:absolute;left:0;top:0;right:0;bottom:0;background:rgba(12,10,8,.12)}
 .tone-light .ph-veil{background:rgba(12,10,8,.2)}
@@ -221,7 +232,7 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 .ph-empty{position:absolute;left:140px;top:220px;display:none;color:var(--ph-ink)}
 .ph-empty.is-on{display:block;pointer-events:auto}
 .ph-empty p{font-size:64px;line-height:88px;font-weight:600;letter-spacing:-1.8px;margin-bottom:28px}
-.ph-ghost{z-index:4;opacity:0;animation:ph-out 160ms linear both}
+.ph-ghost{z-index:6;opacity:0;animation:ph-out 160ms linear both}
 .ph-ghost,.ph-ghost *{pointer-events:none!important}
 .ph-incoming{animation:ph-in 160ms linear both}
 @keyframes ph-out{from{opacity:1}to{opacity:0}}
@@ -352,7 +363,7 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 .editor-after{top:976px}
 
 /* The focused control carries its own persistent retry state. */
-.focus-status{position:absolute;z-index:5;height:28px;display:none;align-items:center;justify-content:center;text-align:center;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.2px;color:var(--warn);white-space:nowrap;pointer-events:none}
+.focus-status{position:absolute;z-index:7;height:28px;display:none;align-items:center;justify-content:center;text-align:center;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.2px;color:var(--warn);white-space:nowrap;pointer-events:none}
 .focus-status.is-on{display:flex}
 .focus-status.dark-ink{color:var(--solid-warn)}
 .focus-status.photo-status{background:none}

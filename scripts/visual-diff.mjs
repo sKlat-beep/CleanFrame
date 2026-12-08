@@ -109,6 +109,13 @@ function buildStates(walls) {
     const [key, times] = scroll[layout];
     states.push(home(`${layout}-30-glass-${first}-scrolled`, 30, first, { layout }, [p => call(p, 'nav', Array(times).fill(key))]));
   }
+  // Looks in which other things are drawn over the List or Dock: the focused app's name (icons only), and each glass material.
+  for (const layout of ['list', 'dock']) {
+    states.push(home(`${layout}-12-icons-${first}-app`, 12, first, { layout, apps: 'icons' }));
+    states.push(home(`${layout}-12-icons-${first}-moved`, 12, first, { layout, apps: 'icons' }, [p => call(p, 'nav', [layout === 'list' ? 'down' : 'right', layout === 'list' ? 'down' : 'right'])]));
+    for (const material of ['frost', 'tint']) states.push(home(`${layout}-12-${material}-${first}-moved`, 12, first, { layout, material }, [p => call(p, 'nav', [layout === 'list' ? 'down' : 'right'])]));
+    states.push(home(`${layout}-12-typefocus-${first}-moved`, 12, first, { layout, focus: 'type' }, [p => call(p, 'nav', [layout === 'list' ? 'down' : 'right'])]));
+  }
   const scene = (name, run) => home(name, 12, first, { layout: 'grid' }, [run]);
   states.push(scene('grid-settings-sheet', p => call(p, 'scene', 'settings')));
   for (const g of ['background', 'layout', 'typography', 'focus', 'samsung']) states.push(scene('grid-settings-' + g, p => openGroup(p, g)));
