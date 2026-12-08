@@ -20,10 +20,10 @@
       raw = window.localStorage.getItem(PERF_LOG); all = raw ? JSON.parse(raw) : [];
       if (!Array.isArray(all)) all = [];
       all = all.concat(perfBuf);
-      /* Key presses are plentiful and starts are rare, so a full log gives up its oldest key and long-task entries first. */
+      /* Key presses are plentiful and starts are rare, so a full log gives up its oldest key entries first. */
       if (all.length > PERF_MAX) {
         extra = all.length - PERF_MAX;
-        all = all.filter(function (entry) { if (extra > 0 && (entry.t === 'key' || entry.t === 'long')) { extra--; return false; } return true; });
+        all = all.filter(function (entry) { if (extra > 0 && entry.t === 'key') { extra--; return false; } return true; });
         if (all.length > PERF_MAX) all = all.slice(all.length - PERF_MAX);
       }
       window.localStorage.setItem(PERF_LOG, JSON.stringify(all));
@@ -1474,6 +1474,34 @@
     setHTML(dockEmpty, empty ? '<p>No apps on Home</p><button type="button" tabindex="-1" class="btn' + (hs.zone === 'empty' ? ' is-focus' : '') + '" data-z="empty" data-i="0" data-action="home.add-apps">' + icon('plus') + '<span>Add apps</span></button>' : '');
   }
 
+  /* Grid faces keep a layer hint so a focus move needs no repainting. At rest that layer has a cost (see style.css), so
+     once a move has settled the focused tile is marked is-flat until it loses focus, and each tile that lost focus is
+     marked is-flat for a moment, two at a time, while no key is waiting. */
+  var gridFocusKey = '', gridStill = '', gridRest = { waiting: [], on: {}, timer: 0 };
+  function gridFlat(key, on) {
+    var el = ghIn._k && ghIn._k[key];
+    if (el) el.className = el.className.split(' ').filter(function (part) { return part && part !== 'is-flat'; }).join(' ') + (on ? ' is-flat' : '');
+  }
+  function gridRestStep() {
+    var batch = gridRest.waiting.splice(0, 2), key;
+    for (key in gridRest.on) if (gridRest.on.hasOwnProperty(key)) gridFlat(key, false);
+    gridRest.on = {};
+    if (gridStill !== gridFocusKey) { gridStill = gridFocusKey; gridFlat(gridStill, true); }
+    batch.forEach(function (k) { gridRest.on[k] = true; gridFlat(k, true); });
+    gridRest.timer = batch.length ? setTimeout(gridRestStep, 150) : 0;
+  }
+  function gridFocusMoved(key) {
+    var at;
+    if (key === gridFocusKey || REDUCED_MOTION) return;
+    if (gridFocusKey && gridRest.waiting.indexOf(gridFocusKey) < 0) gridRest.waiting.push(gridFocusKey);
+    at = gridRest.waiting.indexOf(key);
+    if (at >= 0) gridRest.waiting.splice(at, 1);
+    delete gridRest.on[key];
+    gridFocusKey = key; gridStill = '';
+    clearTimeout(gridRest.timer);
+    gridRest.timer = setTimeout(gridRestStep, 260);
+  }
+
   function renderGrid(hs) {
     var recent = gridRecent(), items = hs.items, n = items.length, anchor = clamp(hs.i, 0, Math.max(0, n - 1)), has = recent.length > 0, g = GH;
     var labelY = has ? 346 : 24, tilesY = has ? 392 : 70, rows = Math.ceil(n / g.COLS), entries = [], j, row, top, bottom, focusApp = hs.zone === 'apps', focusRecent = hs.zone === 'recent';
@@ -1489,6 +1517,7 @@
       if (top - scroll.grid < 24) scroll.grid = top - 24;
     }
     scroll.grid = clamp(scroll.grid, 0, Math.max(0, tilesY + Math.max(0, rows - 1) * g.TP + g.TS + 24 - g.VIEW_H));
+    gridFocusMoved(focusRecent && has ? 'r:' + recent[clamp(hs.r, 0, recent.length - 1)] : focusApp && n ? 'a:' + items[anchor].id : '');
     keyed(ghIn, entries, function (el, it) {
       var a, c, face, focus, sel;
       el.style.transform = 'translate3d(' + it.x + 'px,' + it.y + 'px,0)';
@@ -1500,7 +1529,7 @@
         setContent(el, 'r|' + it.id + '|' + S.c.tiles + '|' + S.c.bg + '|' + homeFont(), function () {
           return '<span class="gh-face" style="' + face + '">' + appMark(a, 200, 96, 88) + '<span class="gh-rname">' + esc(a.name) + '</span><span class="gh-resume">Resume</span></span>';
         });
-        el.className = 'gh-card' + (focus ? ' is-focus' : '') + (sel ? ' is-sel' : '') + (S.press === it.id ? ' is-press' : '');
+        el.className = 'gh-card' + (focus ? ' is-focus' : '') + (sel ? ' is-sel' : '') + (S.press === it.id ? ' is-press' : '') + ((focus ? gridStill === it.key : gridRest.on[it.key]) ? ' is-flat' : '');
         el.setAttribute('role', 'button'); el.setAttribute('aria-label', a.name + ', resume');
         attrs(el, 'recent', it.j, 'home.recent.' + it.id);
         return;
@@ -1509,7 +1538,7 @@
       setContent(el, 'a|' + it.id + '|' + S.c.tiles + '|' + S.c.apps + '|' + S.c.bg + '|' + homeFont(), function () {
         return '<span class="gh-face" style="' + face + '">' + (S.c.apps === 'text' ? '' : appMark(a, 150, 84, 74)) + (S.c.apps === 'icons' ? '' : '<span class="gh-name">' + esc(a.name) + '</span>') + '</span>';
       });
-      el.className = 'gh-t' + (focus ? ' is-focus' : '') + (sel ? ' is-sel' : '') + (S.press === it.id ? ' is-press' : '');
+      el.className = 'gh-t' + (focus ? ' is-focus' : '') + (sel ? ' is-sel' : '') + (S.press === it.id ? ' is-press' : '') + ((focus ? gridStill === it.key : gridRest.on[it.key]) ? ' is-flat' : '');
       el.setAttribute('role', 'button'); el.setAttribute('aria-label', a.name);
       attrs(el, 'app', it.i, 'home.app.' + it.id);
     });

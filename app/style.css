@@ -646,17 +646,30 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 
 /* ---------- Grid layout: Recently watched cards above a scrolling apps grid ---------- */
 .gh,.gh-empty{display:none}
-.l-grid .gh{display:block;position:absolute;left:100px;top:150px;width:1720px;height:930px;overflow:hidden}
+/* The grid is stacked above the Home controls (z-index 3). They never overlap on screen, but while a tile animates the
+   engine treats anything stacked above it as overlapping, and moved the controls to a new layer and back on every
+   focus move, repainting the photo under them twice. */
+.l-grid .gh{display:block;position:absolute;z-index:4;left:100px;top:150px;width:1720px;height:930px;overflow:hidden}
 .l-grid .dock,.l-grid .cue,.l-grid .dock-action{display:none}
 .gh-in{position:absolute;left:0;top:0;width:1720px;height:930px;transition:transform 200ms var(--ease);will-change:transform}
 .gh-label{position:absolute;left:0;top:0;white-space:nowrap;font-size:26px;line-height:32px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mute);text-shadow:0 1px 2px rgba(0,0,0,.3)}
 .bg-light .gh-label,.bg-dark .gh-label{text-shadow:none}
 .gh-t,.gh-card{position:absolute;left:0;top:0;width:218px;height:218px}
 .gh-card{width:400px;height:240px}
-.gh-face{position:absolute;left:0;top:0;right:0;bottom:0;display:block;border-radius:24px;color:var(--ink);transition:transform 160ms var(--ease)}
-.gh-face::after{content:"";position:absolute;left:-8px;top:-8px;right:-8px;bottom:-8px;border:5px solid var(--solid);border-radius:32px;opacity:0;transition:opacity 120ms linear}
+/* Each face and ring keeps its own layer so a focus move scales and fades layers that already exist. Without this the
+   engine ran the transition on the main thread and repainted both tiles, shadow included, on every animation frame. */
+.gh-face{position:absolute;left:0;top:0;right:0;bottom:0;display:block;border-radius:24px;color:var(--ink);transition:transform 160ms var(--ease);will-change:transform}
+.gh-face::after{content:"";position:absolute;left:-8px;top:-8px;right:-8px;bottom:-8px;border:5px solid var(--solid);border-radius:32px;opacity:0;transition:opacity 120ms linear;will-change:opacity}
 .gh-t.is-focus .gh-face{transform:scale(1.06)}
 .gh-card.is-focus .gh-face{transform:scale(1.04)}
+/* A layer is only free while it moves. At rest it has a cost: a face that has been scaled on its own layer is not
+   painted the way it was (it lands on a half-pixel position, or stays painted at its larger size). So main.js marks a
+   tile is-flat once its move has settled: the focused tile for as long as it stays focused, and a tile that lost focus
+   for a moment. A flat tile is painted in place exactly as before, and when the hint returns the engine starts from a
+   fresh painting at the resting size. A ring that is showing at rest is painted in place for the same reason, and the
+   small Home preview behind Settings pages is never navigated, so it keeps the original painting too. */
+.gh-t.is-flat .gh-face,.gh-card.is-flat .gh-face,.gh-t.is-flat .gh-face::after,.gh-card.is-flat .gh-face::after,.gh-t.is-sel .gh-face::after,.gh-card.is-sel .gh-face::after{will-change:auto}
+.at-appearance .gh-face,.at-wallpaper .gh-face,.at-appearance .gh-face::after,.at-wallpaper .gh-face::after{will-change:auto}
 .gh-t.is-focus .gh-face::after,.gh-card.is-focus .gh-face::after{opacity:1}
 .gh-t.is-sel .gh-face::after,.gh-card.is-sel .gh-face::after{opacity:.4}
 .gh-t.is-press .gh-face,.gh-card.is-press .gh-face{animation:press 300ms var(--ease)}
@@ -680,4 +693,4 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 .gh-empty{position:absolute;left:140px;top:300px;color:var(--ink)}
 .gh-empty.is-on{display:block;pointer-events:auto}
 .gh-empty p{font-size:64px;line-height:88px;font-weight:600;letter-spacing:-1.8px;margin-bottom:28px}
-@media(prefers-reduced-motion:reduce){.gh-in,.gh-face{transition:none!important;animation:none!important}}
+@media(prefers-reduced-motion:reduce){.gh-in,.gh-face{transition:none!important;animation:none!important}.gh-face{will-change:auto}}
