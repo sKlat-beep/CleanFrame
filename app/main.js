@@ -2,6 +2,67 @@
 (function () {
   'use strict';
 
+  /* ---------- Timing recorder ----------
+     Inert unless localStorage 'cleanframe.perf' is '1'. It never changes behaviour: it stamps times, keeps a short
+     list in memory and saves it while the launcher is idle or hidden, so a measured moment never contains a save.
+     Every entry is append-only: t is the kind, at is milliseconds since the page started, b is this start's boot
+     number (a new number means a cold start) and w is the wall clock. docs/testing.md explains the readback. */
+  var PERF_FLAG = 'cleanframe.perf', PERF_LOG = 'cleanframe.perf.log.v1', PERF_MAX = 600;
+  var perfOn = false, perfBoot = String(Date.now()) + '-' + Math.floor(Math.random() * 1e6), perfBuf = [], perfSaveTimer = 0, perfHiddenAt = 0, perfT = {};
+  try { perfOn = window.localStorage.getItem(PERF_FLAG) === '1' && !!window.performance && typeof window.performance.now === 'function'; } catch (perfError) { perfOn = false; }
+  function perfNow() { return Math.round(window.performance.now() * 10) / 10; }
+  function perfSince(start) { return Math.round((window.performance.now() - start) * 10) / 10; }
+  function perfSave() {
+    var all, raw, extra;
+    clearTimeout(perfSaveTimer);
+    if (!perfOn || !perfBuf.length) return;
+    try {
+      raw = window.localStorage.getItem(PERF_LOG); all = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(all)) all = [];
+      all = all.concat(perfBuf);
+      /* Key presses are plentiful and starts are rare, so a full log gives up its oldest key and long-task entries first. */
+      if (all.length > PERF_MAX) {
+        extra = all.length - PERF_MAX;
+        all = all.filter(function (entry) { if (extra > 0 && (entry.t === 'key' || entry.t === 'long')) { extra--; return false; } return true; });
+        if (all.length > PERF_MAX) all = all.slice(all.length - PERF_MAX);
+      }
+      window.localStorage.setItem(PERF_LOG, JSON.stringify(all));
+    } catch (err) { /* A full or blocked store loses timings only. */ }
+    perfBuf = [];
+  }
+  function perfAdd(entry) {
+    entry.b = perfBoot; entry.w = Date.now();
+    perfBuf.push(entry);
+    clearTimeout(perfSaveTimer); perfSaveTimer = setTimeout(perfSave, 1500);
+  }
+  /* f1 is when the first frame after the work begins and f2 the frame after it, by which time f1 has been drawn. */
+  function perfFrames(entry, start) {
+    window.requestAnimationFrame(function () {
+      entry.f1 = perfSince(start);
+      window.requestAnimationFrame(function () { entry.f2 = perfSince(start); perfAdd(entry); });
+    });
+  }
+  function perfView() { var t = top(); return t.id + (t.group ? ':' + t.group : ''); }
+  function perfObserve(type, record) {
+    try { new window.PerformanceObserver(function (list) { list.getEntries().forEach(record); }).observe({ type: type, buffered: true }); }
+    catch (err) { /* This engine does not report this kind. */ }
+  }
+  function perfStart() {
+    var timing = window.performance.timing || {}, origin = timing.navigationStart || 0, done = perfNow();
+    perfAdd({ t: 'boot', at: done, hidden: !!document.hidden, layout: S.c.layout, tiles: S.c.tiles, apps: S.c.home.length,
+      nav: { fetch: timing.fetchStart - origin, response: timing.responseEnd - origin, dom: timing.domLoading - origin },
+      scripts: window.__cfS || 0, webapis: window.__cfW || 0, main: perfT.main, init: perfT.init, look: perfT.look });
+    perfFrames({ t: 'boot-frame', at: done }, done);
+    window.addEventListener('load', function () { perfAdd({ t: 'load', at: perfNow(), interactive: timing.domInteractive - origin }); });
+    perfObserve('paint', function (e) { perfAdd({ t: 'paint', at: Math.round(e.startTime * 10) / 10, name: e.name }); });
+    perfObserve('longtask', function (e) { perfAdd({ t: 'long', at: Math.round(e.startTime * 10) / 10, d: Math.round(e.duration) }); });
+  }
+  function perfVisibility(start) {
+    if (document.hidden) { perfHiddenAt = start; perfAdd({ t: 'hide', at: start }); perfSave(); return; }
+    perfFrames({ t: 'show', at: start, away: perfHiddenAt ? Math.round(start - perfHiddenAt) : -1, h: perfSince(start) }, start);
+  }
+  if (perfOn) perfT.main = perfNow();
+
   /* ---------- Bundled data ---------- */
   var ASSETS = 'assets/', ICONS = ASSETS + 'icons/', WP = ASSETS + 'wallpapers/';
   var CAP = 30, WATCHED_MAX = 6, SCRIM_Y = 560;
@@ -478,14 +539,18 @@
     });
   }
   function launch(id) {
-    var a = app(id), c;
+    var a = app(id), c, started = perfOn ? perfNow() : 0;
     if (!a || busy) return;
     c = next(S.c.home.slice(), S.c.recent.slice());
     if (S.c.home.indexOf(id) >= 0) c.lastApp = id;
     c.watched = [id].concat(without(S.c.watched, id)).slice(0, WATCHED_MAX);
     write(c, 'Last app');
     S.press = id; S.lastLaunch = a.name;
-    perform(a.name, function (done) { FrameDevice.launchApp(a.appId, done); });
+    perform(a.name, function (done) {
+      var call = perfOn ? perfNow() : 0;
+      FrameDevice.launchApp(a.appId, function (err) { if (perfOn) perfAdd({ t: 'launch-done', at: perfNow(), d: perfSince(call), failed: !!err }); done(err); });
+      if (perfOn) perfAdd({ t: 'launch', at: call, pre: Math.round((call - started) * 10) / 10, api: perfSince(call) });
+    });
   }
   function refreshCatalog() {
     var request, oldFocus;
@@ -995,9 +1060,10 @@
     return [{ id: t.group, title: '', items: items, reason: t.notice || '' }];
   }
   function loadPanel(t) {
-    var read = t.group === 'sound' ? FrameDevice.audio : t.group === 'network' ? FrameDevice.network : FrameDevice.info;
+    var read = t.group === 'sound' ? FrameDevice.audio : t.group === 'network' ? FrameDevice.network : FrameDevice.info, started = perfOn ? perfNow() : 0;
     t.loading = true; t.panelError = null;
     read(function (err, data) {
+      if (perfOn) perfAdd({ t: 'panel', at: started, group: t.group, d: perfSince(started), failed: !!err });
       if (top() !== t) return;
       t.loading = false; t.panelError = err ? err.message : null;
       if (!err) { t.data = data; t.notice = ''; }
@@ -1885,6 +1951,7 @@
       if (bundle) committedBundle = bundle;
       S.lookError = null; S.previewBundle = null;
       render(); syncRotation();
+      if (perfOn && opts.startup) perfAdd({ t: 'look', at: perfNow(), photo: !!bundle });
       if (reflow) window.requestAnimationFrame(function () { window.requestAnimationFrame(function () {
         if (frame !== reflowToken) return;
         S.reflow = false; stage.className = stage.className.replace(/\s+is-reflow/g, '');
@@ -2043,12 +2110,21 @@
     if (!k || ev.metaKey || ev.ctrlKey || ev.altKey) return;
     ev.preventDefault();
     if (k === 'ok' || k === 'back') { if (ev.repeat || heldKeys[code]) return; heldKeys[code] = true; }
+    if (!perfOn) { press(k); return; }
+    var start = perfNow(), entry = { t: 'key', at: start, k: k, from: perfView(), wait: Math.round((start - ev.timeStamp) * 10) / 10, repeat: !!ev.repeat };
     press(k);
+    entry.h = perfSince(start); entry.to = perfView();
+    perfFrames(entry, start);
   });
   document.addEventListener('keyup', function (ev) { delete heldKeys[ev.keyCode]; });
   window.addEventListener('blur', function () { heldKeys = {}; });
-  window.addEventListener('focus', function () { FrameDevice.cancelSource(); release(); refreshInputsOnReturn(); focusStage(); after(); updateClock(); });
+  window.addEventListener('focus', function () {
+    var start = perfOn ? perfNow() : 0;
+    FrameDevice.cancelSource(); release(); refreshInputsOnReturn(); focusStage(); after(); updateClock();
+    if (perfOn) perfAdd({ t: 'focus', at: start, h: perfSince(start) });
+  });
   document.addEventListener('visibilitychange', function () {
+    var start = perfOn ? perfNow() : 0;
     heldKeys = {};
     if (document.hidden) { FrameDevice.cancelSource(); pauseRotation(); clearTimeout(clockTimer); }
     else {
@@ -2056,6 +2132,7 @@
       if (S.c.bg === 'photo' && !S.pending && !S.previewBundle && (!committedBundle || S.bundleKey !== bundleKey(S.c))) setLook({}, { transient: true, startup: true });
       refreshInputsOnReturn(); after(); updateClock(); focusStage();
     }
+    if (perfOn) perfVisibility(start);
   });
   window.addEventListener('resize', fit);
 
@@ -2087,11 +2164,16 @@
   QA.look = function (patch) { setLook(patch, {}); return QA.state(); };
   QA.scene = function (name) { if (['home', 'apps', 'settings', 'appearance', 'editor'].indexOf(name) < 0) throw new Error('Unknown view'); goScene(name); return QA.state(); };
   QA.activate = function (action) { return activate(action) ? QA.state() : null; };
+  /* Saves anything still in memory, then reports whether the recorder is on. The PC tool calls this before reading the log. */
+  QA.perf = function () { perfSave(); return { on: perfOn, boot: perfBoot }; };
   QA.actions = function () { var view = isSettingsDetail(top()) ? appearanceEl : sheetEl.hidden ? homeEl : sheetEl; return Array.prototype.filter.call(view.querySelectorAll('[data-action]'), renderedAction).map(function (el) { return el.getAttribute('data-action'); }); };
 
   /* ---------- Start ---------- */
   cueL.innerHTML = icon('left'); cueR.innerHTML = icon('right');
   initialise();
+  if (perfOn) perfT.init = perfNow();
   setLook({}, { transient: true, startup: true });
+  if (perfOn) perfT.look = perfNow();
   norm(); render(); fit(); focusStage(); updateClock(); syncRotation();
+  if (perfOn) perfStart();
 })();

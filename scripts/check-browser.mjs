@@ -1277,6 +1277,59 @@ try {
     await nav('back'); await library();
     check('Browser All Apps has no installed fixtures', /TV/.test(await current.locator('#stage').innerText()) && !(await current.locator('[data-action^="apps.open."]').count()));
   });
+  await run('Timing recorder is inert when off and records when on', async () => {
+    const LOG = 'cleanframe.perf.log.v1', realKeys = ['ArrowDown', 'ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft'];
+    const turnOn = async p => { await p.addInitScript(() => { if (!sessionStorage.getItem('__perfSeeded')) { localStorage.setItem('cleanframe.perf', '1'); sessionStorage.setItem('__perfSeeded', '1'); } }); };
+    const actions = async () => {
+      for (const key of realKeys) { await current.keyboard.press(key); await current.waitForTimeout(40); }
+      await scene('home'); await group('samsung'); await act('samsung.network'); await current.waitForSelector('.section-network .is-info');
+      await nav('back'); await scene('home'); await act('home.app.netflix');
+      await current.waitForFunction(() => __tv.calls.some(c => c.method === 'launch')); await current.waitForTimeout(300);
+      await current.evaluate(() => { __setHidden(true); __setHidden(false); });
+      await current.waitForTimeout(300);
+    };
+    const keysOf = () => current.evaluate(() => Object.keys(localStorage).sort());
+    const readLog = () => current.evaluate(key => { const raw = localStorage.getItem(key); return raw === null ? null : JSON.parse(raw); }, LOG);
+    const num = v => typeof v === 'number' && Number.isFinite(v);
+
+    await page(); await actions();
+    const offPerf = await call('perf'), offKeys = await keysOf(), offSaved = await current.evaluate(() => localStorage.getItem('cleanframe.home.v1'));
+    check('Recorder off by default', offPerf.on === false, offPerf);
+    check('Recorder off writes no log', await current.evaluate(key => localStorage.getItem(key), LOG) === null);
+    check('Recorder off adds no storage keys', same(offKeys, ['cleanframe.home.v1']) , offKeys);
+    await closePage();
+
+    await page({}, turnOn); await actions();
+    const onPerf = await call('perf'), onKeys = await keysOf(), onSaved = await current.evaluate(() => localStorage.getItem('cleanframe.home.v1'));
+    const log = await readLog();
+    check('Recorder on when seeded', onPerf.on === true, onPerf);
+    check('Saved log is an array of at most 600 entries', Array.isArray(log) && log.length > 0 && log.length <= 600, log && log.length);
+    check('Log holds exactly one boot id', new Set(log.map(e => e.b)).size === 1 && log[0].b === onPerf.boot, [...new Set(log.map(e => e.b))]);
+    const boot = log.find(e => e.t === 'boot'), frame = log.find(e => e.t === 'boot-frame');
+    check('Boot entry has numeric at, main, init and look', !!boot && ['at', 'main', 'init', 'look'].every(k => num(boot[k])), boot);
+    check('Boot-frame entry has f1 <= f2', !!frame && num(frame.f1) && num(frame.f2) && frame.f1 <= frame.f2, frame);
+    const keyEntries = log.filter(e => e.t === 'key');
+    check('Every real key press has a key entry', keyEntries.length >= realKeys.length, keyEntries.length);
+    check('Key entries carry numeric h, f1, f2, wait and string from, to', keyEntries.every(e => ['h', 'f1', 'f2', 'wait'].every(k => num(e[k])) && typeof e.from === 'string' && typeof e.to === 'string'), keyEntries.find(e => !(['h', 'f1', 'f2', 'wait'].every(k => num(e[k])) && typeof e.from === 'string' && typeof e.to === 'string')));
+    const iLaunch = log.findIndex(e => e.t === 'launch'), iDone = log.findIndex(e => e.t === 'launch-done');
+    check('Launch entry has numeric pre and api and launch-done follows', iLaunch >= 0 && num(log[iLaunch].pre) && num(log[iLaunch].api) && iDone > iLaunch, { iLaunch, iDone });
+    check('Panel entry matches the page opened', log.some(e => e.t === 'panel' && e.group === 'network'), log.filter(e => e.t === 'panel'));
+    const iHide = log.findIndex(e => e.t === 'hide'), iShow = log.findIndex(e => e.t === 'show');
+    check('Hide entry is followed by a show entry', iHide >= 0 && iShow > iHide, { iHide, iShow });
+    check('Saved preferences are identical with the recorder on', onSaved === offSaved, { off: offSaved, on: onSaved });
+    check('Recorder adds only its own storage keys', same(onKeys.filter(k => !k.startsWith('cleanframe.perf')), offKeys), onKeys);
+    await closePage();
+
+    const synthetic = Array.from({ length: 500 }, (_, i) => ({ t: 'key', at: i, b: 'old', w: i, k: 'down', from: 'home', to: 'home', wait: 0, h: 1, f1: 1, f2: 2 }))
+      .concat(Array.from({ length: 100 }, (_, i) => ({ t: 'boot', at: i, b: 'old' + i, w: i })));
+    await page({}, async p => { await turnOn(p); await p.addInitScript(([key, value]) => { if (!sessionStorage.getItem('__logSeeded')) { localStorage.setItem(key, value); sessionStorage.setItem('__logSeeded', '1'); } }, [LOG, JSON.stringify(synthetic)]); });
+    for (const key of ['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft']) { await current.keyboard.press(key); await current.waitForTimeout(40); }
+    await current.waitForTimeout(300);
+    const perf = await call('perf'), capped = await readLog();
+    check('Capped log stays at 600 entries or fewer', perf.on === true && Array.isArray(capped) && capped.length <= 600, capped && capped.length);
+    check('Capped log keeps all 100 boot entries from the older log', capped.filter(e => /^old\d+$/.test(e.b) && e.t === 'boot').length === 100, capped.filter(e => e.t === 'boot').length);
+    check('Capped log still holds the new boot', capped.some(e => e.b === perf.boot && e.t === 'boot'), perf);
+  });
   section = 'Run integrity';
   report.sourceAfter = hashes();
   check('No unexpected browser/resource failures', report.pageErrors.length === 0, report.pageErrors);
