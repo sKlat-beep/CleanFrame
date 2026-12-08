@@ -318,6 +318,65 @@ function drawLatencies(events) {
     perPress: rows.length ? { repaintWorkMs: Math.round(total('RasterTask') / rows.length), imageDecodeMs: Math.round(total('SoftwareImageDecodeTaskImpl::RunOnWorkerThread') / rows.length), repaintTasks: Math.round(count('RasterTask') / rows.length * 10) / 10,
       mainThreadFrames: Math.round(frames.length / rows.length * 10) / 10, paints: Math.round(count('Paint') / rows.length * 10) / 10, layouts: Math.round(count('Layout') / rows.length * 10) / 10 } : null, rows };
 }
+/* Pairs each traced key press with the recorder's entry for it, so a walk through several screens can be reported per
+   action ("home > settings", "move in settings") instead of as one average. drawn is null when the press changed nothing. */
+function actionLatencies(events, entries) {
+  const pick = (name) => events.filter((event) => event.name === name && event.ts).sort((a, b) => a.ts - b.ts);
+  const firstFrom = (list, ts) => list.find((event) => event.ts >= ts);
+  const keys = events.filter((event) => event.name === 'EventDispatch' && event.args && event.args.data && event.args.data.type === 'keydown').sort((a, b) => a.ts - b.ts);
+  const frames = pick('ThreadProxy::BeginMainFrame'), commits = pick('ProxyImpl::ScheduledActionCommit'), ready = pick('ProxyImpl::ScheduledActionActivateSyncTree'), draws = pick('DirectRenderer::DrawFrame');
+  const recorded = entries.filter((entry) => entry.t === 'key');
+  if (recorded.length !== keys.length) return [];
+  return keys.map((key, index) => {
+    const entry = recorded[index], end = key.ts + (key.dur || 0), frame = firstFrom(frames, key.ts), commit = frame && firstFrom(commits, frame.ts);
+    let drawn = null;
+    if (frame && commit && frame.ts - end <= 100000 && commit.ts <= frame.ts + (frame.dur || 0) + 5000) {
+      const active = firstFrom(ready, commit.ts), draw = active && firstFrom(draws, active.ts);
+      if (draw) drawn = Math.round((draw.ts + (draw.dur || 0) - key.ts) / 100) / 10;
+    }
+    return { action: entry.from === entry.to ? `move in ${entry.from}` : `${entry.from} > ${entry.to}`, script: entry.h, drawn };
+  });
+}
+function byAction(rows) {
+  const groups = {};
+  rows.forEach((row) => { (groups[row.action] = groups[row.action] || []).push(row); });
+  return Object.keys(groups).map((action) => {
+    const drawn = groups[action].map((row) => row.drawn).filter((value) => value !== null), script = groups[action].map((row) => row.script);
+    return { action, presses: groups[action].length, scriptMs: { median: quantile(script, 0.5), worst: Math.max(...script) }, drawnMs: drawn.length ? { median: quantile(drawn, 0.5), worst: Math.max(...drawn) } : null };
+  });
+}
+/* Lines up the computer's Home requests with what the launcher recorded: a new boot number is a cold start, the same
+   boot becoming visible is a resume. Times from the computer are converted with the measured clock offset. */
+function homeReport(entries, records, offset) {
+  const pageStart = {};
+  entries.forEach((entry) => { if (entry.t === 'boot') pageStart[entry.b] = entry.w - entry.at; });
+  const wall = (entry) => (pageStart[entry.b] !== undefined ? pageStart[entry.b] + entry.at : entry.w);
+  const rows = [];
+  records.forEach((record) => {
+    if (record.failed) { rows.push({ run: record.run, kind: 'other app did not open' }); return; }
+    const sent = record.homeSentAt + offset, back = record.homeReturnedAt + offset;
+    const boot = entries.find((entry) => entry.t === 'boot' && pageStart[entry.b] > sent - 300 && pageStart[entry.b] < sent + 8000);
+    const show = entries.find((entry) => entry.t === 'show' && wall(entry) > sent - 300 && wall(entry) < sent + 8000);
+    if (boot && (!show || pageStart[boot.b] < wall(show))) {
+      const frame = entries.find((entry) => entry.t === 'boot-frame' && entry.b === boot.b), look = entries.find((entry) => entry.t === 'look' && entry.b === boot.b && entry.photo);
+      const long = entries.filter((entry) => entry.t === 'long' && entry.b === boot.b && entry.at < 6000);
+      rows.push({ run: record.run, kind: 'cold', tizenLow: Math.round(pageStart[boot.b] - back), tizenHigh: Math.round(pageStart[boot.b] - sent), scriptsBegin: Math.round(boot.scripts), webapis: Math.round(boot.webapis - boot.scripts), built: Math.round(boot.at),
+        firstFrame: frame ? Math.round(boot.at + frame.f1) : null, photo: look ? Math.round(look.at) : null, blockedMs: long.reduce((sum, entry) => sum + entry.d, 0), answersFrom: long.length ? Math.round(Math.max(...long.map((entry) => entry.at + entry.d))) : Math.round(boot.at) });
+    } else if (show) rows.push({ run: record.run, kind: 'resume', tizenLow: Math.round(wall(show) - back), tizenHigh: Math.round(wall(show) - sent), work: show.h, firstFrame: show.f1, drawn: show.f2 });
+    else rows.push({ run: record.run, kind: 'no event recorded' });
+  });
+  const summary = {};
+  ['cold', 'resume'].forEach((kind) => {
+    const list = rows.filter((row) => row.kind === kind);
+    if (!list.length) return;
+    summary[kind] = { runs: list.length };
+    Object.keys(list[0]).filter((field) => field !== 'run' && field !== 'kind').forEach((field) => {
+      const values = list.map((row) => row[field]).filter((value) => typeof value === 'number');
+      if (values.length) summary[kind][field] = { median: quantile(values, 0.5), worst: Math.max(...values) };
+    });
+  });
+  return { rows, summary };
+}
 /* Experiments: temporary style rules applied to the running page through the inspector. They are never installed and
    vanish when the app restarts. They exist to measure what a candidate change would save before anyone builds it. */
 function experimentCss(parts) {
@@ -399,13 +458,14 @@ async function runScenario(page, name, rounds, withTrace, css) {
       await sleep(800);
     }
   }
-  if (withTrace) { const run = await traced(page, drive); trace = drawLatencies(run.events); fs.writeFileSync(path.join(OUT, `trace-${name}-${stamp()}.json`), JSON.stringify({ traceEvents: run.events })); }
+  let events = null;
+  if (withTrace) { const run = await traced(page, drive); events = run.events; trace = drawLatencies(events); fs.writeFileSync(path.join(OUT, `trace-${name}-${stamp()}.json`), JSON.stringify({ traceEvents: events })); }
   else await drive();
   const after = await counters(page), log = await readLog(page, false);
   const entries = log.entries.filter((entry) => entry.b === boot && entry.at >= startAt);
   const work = {};
   COUNTERS.forEach((counter) => { work[counter] = Math.round((after[counter] - before[counter]) * (/Duration/.test(counter) ? 1000 : 1) * 10) / 10; });
-  const result = { scenario: name, state, rounds, sequenceKeys: keys, extra, engineWorkMs: work, keys: summarise(entries), drawn: trace, entries };
+  const result = { scenario: name, state, rounds, sequenceKeys: keys, extra, engineWorkMs: work, keys: summarise(entries), drawn: trace, actions: events ? actionLatencies(events, entries) : null, entries };
   writeJson(path.join(OUT, `scenario-${name}-${stamp()}.json`), result);
   return result;
 }
@@ -424,6 +484,77 @@ async function profile(page, name, run) {
   });
   const top = Object.entries(self).sort((a, b) => b[1] - a[1]).slice(0, 25).map(([label, ms]) => `${ms.toFixed(1).padStart(8)} ms  ${label}`);
   return { file: path.relative(ROOT, file), totalMs: Math.round((data.endTime - data.startTime) / 1000), top };
+}
+
+async function cycleRun({ others, runs, away, back, remote: useRemote, cold }) {
+  connectDevice();
+  const remote = useRemote ? await openRemote() : null, record = [];
+  try {
+    for (let i = 0; i < runs; i++) {
+      const other = others[i % others.length], openAt = Date.now(), opened = sdb(['-s', SERIAL, 'shell', '0', 'execute', other], 30000);
+      if (!/successfully launched/.test(opened)) { record.push({ run: i + 1, other, failed: opened.trim().slice(0, 80) }); continue; }
+      await sleep(away);
+      if (cold) { stopApp(); await sleep(2500); }
+      const before = Date.now();
+      if (remote) remote.key('home'); else launchApp();
+      record.push({ run: i + 1, other, via: remote ? 'remote' : 'sdb', cold: !!cold, openAt, homeSentAt: before, homeReturnedAt: Date.now() });
+      await sleep(back);
+    }
+  } finally { if (remote) remote.close(); }
+  return record;
+}
+/* The repo's package.py and tv.py are written for macOS and Linux, so this does the same steps in a portable way.
+   Samsung's tizen tool resolves relative paths inside its own folder: every path passed to it is absolute. */
+function buildAndInstall() {
+  const dist = path.join(ROOT, 'dist'), unsigned = path.join(dist, 'CleanFrame-unsigned.wgt'), signedDir = path.join(dist, 'signed'), signed = path.join(dist, 'CleanFrame.wgt');
+  const windows = process.platform === 'win32', env = { ...process.env };
+  delete env.NoDefaultCurrentDirectoryInExePath;
+  const run = (file, args, timeout = 600000) => execFileSync(file, args, { encoding: 'utf8', cwd: ROOT, timeout, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  run(windows ? 'python' : 'python3', ['-c', "import sys; sys.path.insert(0, 'scripts'); from local_config import load_settings, ROOT; from font_assets import write_widget_archive; s = load_settings(); write_widget_archive(ROOT / 'dist' / 'CleanFrame-unsigned.wgt', root=ROOT, identity=s['identity'])"]);
+  fs.rmSync(signedDir, { recursive: true, force: true });
+  const tizen = path.join(signing.sdk_path, 'tools', 'ide', 'bin', windows ? 'tizen.bat' : 'tizen'), args = ['package', '-t', 'wgt', '-s', signing.profile, '-o', signedDir, '--', unsigned];
+  const packed = windows ? run('cmd.exe', ['/c', tizen, ...args]) : run(tizen, args);
+  if (!/created successfully/.test(packed) || !fs.existsSync(path.join(signedDir, 'CleanFrame-unsigned.wgt'))) throw new Error('Signing did not produce a package.');
+  fs.copyFileSync(path.join(signedDir, 'CleanFrame-unsigned.wgt'), signed);
+  connectDevice();
+  const remote = '/home/owner/share/tmp/sdk_tools/CleanFrame-perf.wgt';
+  sdb(['-s', SERIAL, 'push', signed, remote], 180000);
+  const installed = sdb(['-s', SERIAL, 'shell', '0', 'vd_appinstall', APP, remote], 240000);
+  if (!/install completed/.test(installed)) throw new Error(`The TV did not confirm the install: ${installed.trim().split('\n').pop()}`);
+  return `Installed ${fs.statSync(signed).size} bytes. The TV reported: install completed.`;
+}
+/* One flat list of the headline numbers in a saved suite, used for printing and for comparing two suites. */
+function suiteRows(result) {
+  const rows = {}, value = (stat, field = 'median') => (stat && typeof stat[field] === 'number' ? stat[field] : null);
+  const cold = result.home.cold.summary.cold || {}, resume = result.home.resume.summary.resume || {}, starts = result.start.filter(Boolean);
+  rows['cold starts recorded (of 10)'] = cold.runs || 0;
+  rows['cold: Tizen before the page, upper bound'] = value(cold.tizenHigh);
+  rows['cold: scripts begin'] = value(cold.scriptsBegin);
+  rows['cold: webapis.js'] = value(cold.webapis);
+  rows['cold: first screen built'] = value(cold.built);
+  rows['cold: first frame'] = value(cold.firstFrame);
+  rows['cold: answers the remote from'] = value(cold.answersFrom);
+  rows['cold: answers the remote from (worst)'] = value(cold.answersFrom, 'worst');
+  rows['cold: photo on screen'] = value(cold.photo);
+  rows['cold: photo on screen (worst)'] = value(cold.photo, 'worst');
+  rows['cold: main thread blocked, total'] = value(cold.blockedMs);
+  rows['resumes recorded (of 10)'] = resume.runs || 0;
+  rows['resume: page work'] = value(resume.work);
+  rows['resume: frame drawn after'] = value(resume.drawn);
+  rows['resume: frame drawn after (worst)'] = value(resume.drawn, 'worst');
+  ['paintingWorkMs', 'mainThreadWaitingOnPaintMs', 'lastPaintingDoneMs', 'imageDecodeMs', 'scriptMs'].forEach((field) => { rows[`start trace: ${field}`] = quantile(starts.map((start) => start[field]), 0.5); });
+  Object.keys(result.keys).forEach((name) => {
+    const keys = result.keys[name];
+    rows[`${name}: frame drawn`] = value(keys.drawnMs); rows[`${name}: frame drawn (worst)`] = value(keys.drawnMs, 'worst');
+    rows[`${name}: script`] = value(keys.scriptMs); rows[`${name}: painting work per press`] = keys.perPress ? keys.perPress.repaintWorkMs : null;
+  });
+  result.settings.forEach((row) => { if (row.drawnMs) { rows[`settings: ${row.action}, drawn`] = row.drawnMs.median; if (/>/.test(row.action)) rows[`settings: ${row.action}, script`] = row.scriptMs.median; } });
+  if (result.launch) rows['launch: OK to request sent'] = value(result.launch.okToRequestMs);
+  return rows;
+}
+function printSuite(result) {
+  const rows = suiteRows(result);
+  Object.keys(rows).forEach((name) => console.log(`${name.padEnd(52)} ${String(rows[name] ?? '-').padStart(10)}`));
 }
 
 /* ---------- Commands ---------- */
@@ -453,25 +584,63 @@ const commands = {
   async cycle(...parts) {
     const rest = parts.filter((part) => part.startsWith('--')), others = parts.filter((part) => !part.startsWith('--'));
     const option = (name, fallback) => Number((rest.find((part) => part.startsWith(`--${name}=`)) || `--${name}=${fallback}`).split('=')[1]);
-    const runs = option('runs', 10), away = option('away', 8000), back = option('back', 6000), via = rest.includes('--remote') ? 'remote' : 'sdb', cold = rest.includes('--cold');
     if (!others.length) throw new Error('Use: cycle <other app id>... [--runs=10] [--away=ms] [--back=ms] [--remote] [--cold]');
-    connectDevice();
-    const remote = via === 'remote' ? await openRemote() : null, record = [];
-    try {
-      for (let i = 0; i < runs; i++) {
-        const other = others[i % others.length], openAt = Date.now(), opened = sdb(['-s', SERIAL, 'shell', '0', 'execute', other], 30000);
-        if (!/successfully launched/.test(opened)) { record.push({ run: i + 1, other, failed: opened.trim().slice(0, 80) }); continue; }
-        await sleep(away);
-        if (cold) { stopApp(); await sleep(2500); }
-        const before = Date.now();
-        if (remote) remote.key('home'); else launchApp();
-        record.push({ run: i + 1, other, via, cold, openAt, homeSentAt: before, homeReturnedAt: Date.now() });
-        await sleep(back);
-      }
-    } finally { if (remote) remote.close(); }
+    const record = await cycleRun({ others, runs: option('runs', 10), away: option('away', 8000), back: option('back', 6000), remote: rest.includes('--remote'), cold: rest.includes('--cold') });
     const file = path.join(OUT, `cycle-${stamp()}.json`);
     writeJson(file, record);
     console.log(`${record.length} returns to the launcher recorded in ${path.relative(ROOT, file)}.`);
+  },
+  /* Builds the package from app/, signs it with the profile in .local/signing.json and installs it on the TV. */
+  async install() { console.log(buildAndInstall()); },
+  /* The whole measurement in one go, the same way every time: ten cold starts and ten resumes in a normal process, then
+     under the inspector three traced starts, the arrow-key scenarios in every layout and three Settings walks. The
+     result is saved under a label so two builds can be compared with the compare command. */
+  async suite(label, ...parts) {
+    if (!label || label.startsWith('--')) throw new Error('Use: suite <label> [--launch]');
+    const other = '9Ur5IzDKqV.TizenYouTube', result = { label, at: new Date().toISOString() };
+    connectDevice(); launchApp(); await sleep(4000);
+    /* Stopping the launcher while it is in front makes the TV restart it by itself in a normal, non-inspector process. */
+    stopApp(); await sleep(12000);
+    const cold = await cycleRun({ others: [other], runs: 10, away: 6000, back: 9000, cold: true });
+    const warm = await cycleRun({ others: [other], runs: 10, away: 8000, back: 6000, cold: false });
+    await sleep(2500);
+    await attach();
+    await withPage(async (page) => {
+      await page.send('Page.enable'); await page.send('Performance.enable');
+      const offset = (await clockOffset(page)).offsetMs, log = await readLog(page, false);
+      result.home = { cold: homeReport(log.entries, cold, offset), resume: homeReport(log.entries, warm, offset) };
+      try {
+        result.start = [];
+        for (let i = 0; i < 3; i++) result.start.push(startSummary((await traced(page, () => reload(page))).events));
+        result.keys = {};
+        for (const name of ['grid-real', 'grid-30', 'dock-30', 'list-30']) { const { drawn } = await runScenario(page, name, 1, true); const { rows, ...summary } = drawn; result.keys[name] = summary; }
+        const walks = [];
+        for (let i = 0; i < 3; i++) walks.push(...(await runScenario(page, 'settings', 1, true)).actions);
+        result.settings = byAction(walks);
+        if (parts.includes('--launch')) {
+          const launches = (await runScenario(page, 'launch', 10, false)).entries, pre = launches.filter((entry) => entry.t === 'launch').map((entry) => entry.pre);
+          result.launch = { runs: pre.length, okToRequestMs: { median: quantile(pre, 0.5), worst: Math.max(...pre) } };
+        }
+      } finally { await restorePrefs(page); await reload(page); }
+    });
+    stopApp(); await sleep(6000);
+    const session = readJson(path.join(OUT, 'session.json'), null);
+    if (session && session.local) sdb(['-s', SERIAL, 'forward', '--remove', `tcp:${session.local}`]);
+    const file = path.join(OUT, `suite-${label}-${stamp()}.json`);
+    writeJson(file, result);
+    console.log(`Suite saved to ${path.relative(ROOT, file)}. The launcher is running normally again.`);
+    printSuite(result);
+  },
+  /* Prints two saved suites side by side with the ratio between them. */
+  async compare(before, after) {
+    const latest = (label) => { const name = fs.readdirSync(OUT).filter((file) => file.startsWith(`suite-${label}-`)).sort().pop(); if (!name) throw new Error(`No saved suite called ${label}`); return readJson(path.join(OUT, name)); };
+    const a = suiteRows(latest(before)), b = suiteRows(latest(after));
+    console.log(`${'measure (median unless marked)'.padEnd(52)} ${before.padStart(10)} ${after.padStart(10)}   change`);
+    Object.keys(a).forEach((name) => {
+      const x = a[name], y = b[name];
+      const change = typeof x === 'number' && typeof y === 'number' && y > 0 ? `${(x / y).toFixed(2)}x faster`.replace(/^0\.\d+x faster$/, (text) => `${(y / x).toFixed(2)}x slower`) : '';
+      console.log(`${name.padEnd(52)} ${String(x ?? '-').padStart(10)} ${String(y ?? '-').padStart(10)}   ${change}`);
+    });
   },
   /* Runs one or more scripted scenarios under the inspector, then restores the owner's saved preferences and verifies them. */
   async scenario(...parts) {
