@@ -187,3 +187,68 @@ test('audio adapter honours a false capability, clamps volume and tolerates opti
   assert.equal(JSON.stringify(calls), '[100]');
   on.setMute(true, error => assert.match(error.message, /unavailable on this TV/));
 });
+
+function onDemand(window) {
+  let now = 0, next = 0;
+  const timers = new Map(), scripts = [];
+  window.document = { head: { appendChild: script => scripts.push(script) }, createElement: tag => { assert.equal(tag, 'script'); return {}; } };
+  vm.runInNewContext(source, {
+    window, tizen: window.tizen,
+    setTimeout: (callback, delay) => { const id = ++next; timers.set(id, { callback, at: now + delay }); return id; },
+    clearTimeout: id => timers.delete(id)
+  });
+  function advance(ms) {
+    now += ms;
+    for (const [id, timer] of timers) if (timer.at <= now) { timers.delete(id); timer.callback(); }
+  }
+  return { device: window.FrameDevice, scripts, advance };
+}
+
+test('webapis.js is requested once, only when Network or TV information asks, and both then read the API', () => {
+  const window = { tizen: { tvaudiocontrol: { getVolume: () => 20, setVolume: () => {} } } }, h = onDemand(window), results = [];
+  h.device.audio(error => assert.equal(error, null));
+  assert.equal(h.scripts.length, 0);
+  h.device.network((error, value) => results.push(['network', error, value]));
+  h.device.info((error, value) => results.push(['info', error, value]));
+  assert.equal(h.scripts.length, 1); assert.equal(h.scripts[0].src, '$WEBAPIS/webapis/webapis.js'); assert.equal(results.length, 0);
+  window.webapis = { network: { getActiveConnectionType: () => 3 }, productinfo: { getModel: () => 'M1' } };
+  h.scripts[0].onload();
+  assert.equal(results.length, 2);
+  assert.equal(results[0][1], null); assert.equal(results[0][2].lines[0].value, 'Ethernet');
+  assert.equal(results[1][1], null); assert.equal(results[1][2].lines[0].value, 'M1');
+  h.device.network(error => assert.equal(error, null));
+  h.scripts[0].onload(); h.advance(9000);
+  assert.equal(h.scripts.length, 1); assert.equal(results.length, 2);
+});
+
+test('a webapis object that lacks the part a page needs still gets webapis.js loaded', () => {
+  const window = { tizen: {}, webapis: { productinfo: { getModel: () => 'M1' } } }, h = onDemand(window), results = [];
+  h.device.network((error, value) => results.push(['network', error, value]));
+  h.device.info((error, value) => results.push(['info', error, value]));
+  assert.equal(h.scripts.length, 1); assert.equal(results.length, 0);
+  window.webapis.network = { getActiveConnectionType: () => 1, getWiFiSsid: () => 'Home' };
+  window.webapis.avinfo = { isHdrTvSupport: () => true };
+  h.scripts[0].onload();
+  assert.equal(results[0][1], null); assert.equal(JSON.stringify(results[0][2].lines.map(line => line.value)), JSON.stringify(['Wi-Fi', 'Home']));
+  assert.equal(results[1][1], null); assert.equal(JSON.stringify(results[1][2].lines.map(line => line.label)), JSON.stringify(['Model', 'HDR']));
+});
+
+test('a failed or silent webapis.js load reads as unavailable and is not requested again', () => {
+  for (const outcome of ['error', 'silence']) {
+    const h = onDemand({ tizen: {} }), results = [];
+    h.device.network(error => results.push(error)); h.device.info(error => results.push(error));
+    assert.equal(results.length, 0);
+    if (outcome === 'error') h.scripts[0].onerror(); else { h.advance(7999); assert.equal(results.length, 0); h.advance(1); }
+    assert.equal(results.length, 2);
+    assert.ok(results.every(error => /unavailable on this TV/.test(error.message)));
+    h.device.info(error => results.push(error));
+    assert.equal(results.length, 3); assert.equal(h.scripts.length, 1);
+  }
+});
+
+test('the web preview never requests webapis.js', () => {
+  const h = onDemand({}), results = [];
+  h.device.network(error => results.push(error)); h.device.info(error => results.push(error));
+  assert.equal(h.scripts.length, 0);
+  assert.ok(results.every(error => /Open CleanFrame on the TV/.test(error.message)));
+});

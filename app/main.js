@@ -48,7 +48,7 @@
     var timing = window.performance.timing || {}, origin = timing.navigationStart || 0, done = perfNow();
     perfAdd({ t: 'boot', at: done, hidden: !!document.hidden, layout: S.c.layout, tiles: S.c.tiles, apps: S.c.home.length,
       nav: { fetch: timing.fetchStart - origin, response: timing.responseEnd - origin, dom: timing.domLoading - origin },
-      scripts: window.__cfS || 0, webapis: window.__cfW || 0, main: perfT.main, init: perfT.init, look: perfT.look });
+      scripts: window.__cfS || 0, main: perfT.main, init: perfT.init, look: perfT.look });
     perfFrames({ t: 'boot-frame', at: done }, done);
     window.addEventListener('load', function () { perfAdd({ t: 'load', at: perfNow(), interactive: timing.domInteractive - origin }); });
     perfObserve('paint', function (e) { perfAdd({ t: 'paint', at: Math.round(e.startTime * 10) / 10, name: e.name }); });

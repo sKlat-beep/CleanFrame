@@ -360,7 +360,7 @@ function homeReport(entries, records, offset) {
     if (boot && (!show || pageStart[boot.b] < wall(show))) {
       const frame = entries.find((entry) => entry.t === 'boot-frame' && entry.b === boot.b), look = entries.find((entry) => entry.t === 'look' && entry.b === boot.b && entry.photo);
       const long = entries.filter((entry) => entry.t === 'long' && entry.b === boot.b && entry.at < 6000);
-      rows.push({ run: record.run, kind: 'cold', tizenLow: Math.round(pageStart[boot.b] - back), tizenHigh: Math.round(pageStart[boot.b] - sent), scriptsBegin: Math.round(boot.scripts), webapis: Math.round(boot.webapis - boot.scripts), built: Math.round(boot.at),
+      rows.push({ run: record.run, kind: 'cold', tizenLow: Math.round(pageStart[boot.b] - back), tizenHigh: Math.round(pageStart[boot.b] - sent), scriptsBegin: Math.round(boot.scripts), webapis: typeof boot.webapis === 'number' ? Math.round(boot.webapis - boot.scripts) : null, built: Math.round(boot.at),
         firstFrame: frame ? Math.round(boot.at + frame.f1) : null, photo: look ? Math.round(look.at) : null, blockedMs: long.reduce((sum, entry) => sum + entry.d, 0), answersFrom: long.length ? Math.round(Math.max(...long.map((entry) => entry.at + entry.d))) : Math.round(boot.at) });
     } else if (show) rows.push({ run: record.run, kind: 'resume', tizenLow: Math.round(wall(show) - back), tizenHigh: Math.round(wall(show) - sent), work: show.h, firstFrame: show.f1, drawn: show.f2 });
     else rows.push({ run: record.run, kind: 'no event recorded' });

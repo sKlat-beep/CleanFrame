@@ -192,7 +192,32 @@
     try { var value = fn(); return value === undefined || value === null || value === '' ? null : value; }
     catch (err) { return null; }
   }
-  function network(done) {
+  /* Samsung's webapis.js is used only by the Network and TV information pages, and as a blocking script it held the
+     start of the launcher back by about 300 ms. It is loaded the first time one of those pages finds the part it needs
+     missing: some firmware provides a webapis object without the script, but without its network and HDR parts. A
+     failed or silent load is treated like an absent API, which those pages already report as unavailable. */
+  var webapisLoad = 0, webapisWaiting = [];
+  function withWebapis(ready, done) {
+    var doc = window.document, script, timer;
+    if (ready(window.webapis || {}) || webapisLoad === 2 || !window.tizen || !doc || typeof doc.createElement !== 'function') { done(); return; }
+    webapisWaiting.push(done);
+    if (webapisLoad === 1) return;
+    webapisLoad = 1;
+    function finish() {
+      var list = webapisWaiting;
+      if (webapisLoad === 2) return;
+      webapisLoad = 2; webapisWaiting = []; clearTimeout(timer);
+      list.forEach(function (next) { next(); });
+    }
+    timer = setTimeout(finish, 8000);
+    script = doc.createElement('script');
+    script.onload = finish; script.onerror = finish;
+    script.src = '$WEBAPIS/webapis/webapis.js';
+    (doc.head || doc.documentElement).appendChild(script);
+  }
+  function network(done) { withWebapis(function (api) { return !!api.network; }, function () { readNetwork(done); }); }
+  function info(done) { withWebapis(function (api) { return !!(api.productinfo && api.avinfo); }, function () { readInfo(done); }); }
+  function readNetwork(done) {
     var net = window.webapis && window.webapis.network;
     if (!net || typeof net.getActiveConnectionType !== 'function') { missing(done, 'Network information'); return; }
     var type = grab(function () { return net.getActiveConnectionType(); }), lines = [], names = ['Not connected', 'Wi-Fi', 'Mobile', 'Ethernet'];
@@ -213,7 +238,7 @@
     done(null, { lines: lines });
   }
   // The DUID (a private device identifier) is deliberately never read or shown.
-  function info(done) {
+  function readInfo(done) {
     var prod = window.webapis && window.webapis.productinfo, av = window.webapis && window.webapis.avinfo, lines = [];
     if (!prod && !av) { missing(done, 'TV information'); return; }
     function text(label, method) {
