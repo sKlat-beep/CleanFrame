@@ -440,8 +440,10 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 .bg-photo.tr-dark{--tr-ink:#211a13;--tr-rest:.80;--tr-peer:.62;--tr-under:rgba(255,248,236,.24);--tr-shadow:0 1px 2px rgba(255,248,236,.24)}
 .bg-photo.br-dark{--br-ink:#211a13;--br-rest:.80;--br-peer:.62;--br-under:rgba(255,248,236,.24);--br-shadow:0 1px 2px rgba(255,248,236,.24)}
 .bg-photo.tone-light.tr-mist{--tr-a:.44;--tr-b:.28}
-.ut-tr{background:radial-gradient(ellipse 900px 260px at 1500px 104px,rgba(10,8,6,var(--tr-a)),rgba(10,8,6,var(--tr-b)) 55%,rgba(10,8,6,0))!important}
-.ut-br{background:radial-gradient(ellipse 900px 260px at 1560px 878px,rgba(10,8,6,var(--br-a)),rgba(10,8,6,var(--br-b)) 55%,rgba(10,8,6,0))!important}
+/* Each glow is boxed to the part of its ellipse that is on the stage, with the centre restated inside that box. A radial
+   gradient is painted in software on the TV, so a full-stage box cost about 0.9 s on every full repaint for the same pixels. */
+.ut-tr{left:600px;top:0;width:1320px;height:364px;background:radial-gradient(ellipse 900px 260px at 900px 104px,rgba(10,8,6,var(--tr-a)),rgba(10,8,6,var(--tr-b)) 55%,rgba(10,8,6,0))!important}
+.ut-br{left:660px;top:618px;width:1260px;height:462px;background:radial-gradient(ellipse 900px 260px at 900px 260px,rgba(10,8,6,var(--br-a)),rgba(10,8,6,var(--br-b)) 55%,rgba(10,8,6,0))!important}
 .tr-dark .ut-tr,.br-dark .ut-br,.l-dock .ut-br,.l-grid .ut-br{display:none}
 .bg-photo.l-list .caption{color:var(--tr-ink)}
 .bg-photo.l-list .caption .clock,.bg-photo.l-list .caption .cap-title,.bg-photo.l-list .caption .cap-line{color:var(--tr-ink);text-shadow:var(--tr-shadow)}
@@ -478,8 +480,8 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 .bg-photo.ink-br-mist-high{--br-a:.44!important;--br-b:.28!important}
 .bg-photo.l-dock.ink-tl-mist-high .shade,.bg-photo.l-grid.ink-tl-mist-high .shade{background:radial-gradient(ellipse 560px 200px at 188px 104px,rgba(10,8,6,.44),rgba(10,8,6,.28) 55%,rgba(10,8,6,0)),linear-gradient(to bottom,rgba(4,10,12,.32),rgba(4,10,12,.14) 150px,rgba(4,10,12,0))!important}
 .bg-photo.l-dock.ink-tl-dark-halo .shade,.bg-photo.l-grid.ink-tl-dark-halo .shade{display:block!important;background:radial-gradient(ellipse 560px 200px at 188px 104px,rgba(255,252,248,.12),rgba(255,252,248,.06) 55%,rgba(255,252,248,0))!important}
-.bg-photo.ink-tr-dark-halo .ut-tr{display:block;background:radial-gradient(ellipse 900px 260px at 1500px 104px,rgba(255,252,248,.12),rgba(255,252,248,.06) 55%,rgba(255,252,248,0))!important}
-.bg-photo.l-list.ink-br-dark-halo .ut-br{display:block;background:radial-gradient(ellipse 900px 260px at 1560px 878px,rgba(255,252,248,.12),rgba(255,252,248,.06) 55%,rgba(255,252,248,0))!important}
+.bg-photo.ink-tr-dark-halo .ut-tr{display:block;background:radial-gradient(ellipse 900px 260px at 900px 104px,rgba(255,252,248,.12),rgba(255,252,248,.06) 55%,rgba(255,252,248,0))!important}
+.bg-photo.l-list.ink-br-dark-halo .ut-br{display:block;background:radial-gradient(ellipse 900px 260px at 900px 260px,rgba(255,252,248,.12),rgba(255,252,248,.06) 55%,rgba(255,252,248,0))!important}
 .appearance{position:absolute;z-index:3;top:0;right:0;bottom:0;left:0;color:var(--ink);pointer-events:none}
 .settings-back{position:absolute;left:124px;top:60px;pointer-events:auto}
 .settings-title{position:absolute;left:140px;top:132px;font-size:56px;line-height:68px;font-weight:500;letter-spacing:-1.6px}
