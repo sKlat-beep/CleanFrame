@@ -603,7 +603,10 @@ const commands = {
   async suite(label, ...parts) {
     if (!label || label.startsWith('--')) throw new Error('Use: suite <label> [--launch]');
     const other = '9Ur5IzDKqV.TizenYouTube', result = { label, at: new Date().toISOString() };
-    connectDevice(); launchApp(); await sleep(4000);
+    connectDevice(); launchApp(); await sleep(3000);
+    /* Start from an empty recorder log, so nothing from an earlier run can crowd out this run's entries. */
+    await attach();
+    await withPage((page) => page.evaluate(`localStorage.removeItem(${JSON.stringify(LOG)})`));
     /* Stopping the launcher while it is in front makes the TV restart it by itself in a normal, non-inspector process. */
     stopApp(); await sleep(12000);
     const cold = await cycleRun({ others: [other], runs: 10, away: 6000, back: 9000, cold: true });
@@ -685,7 +688,7 @@ const commands = {
   },
   /* Records an engine trace (what each engine thread did, including drawing and presenting frames) during a key sequence. */
   async trace(what = 'grid', ...parts) {
-    const sequence = SEQUENCES[what], gap = Number(parts.find((part) => /^\d+$/.test(part)) || 450), css = experimentCss(parts);
+    const custom = (parts.find((part) => part.startsWith('--keys=')) || '').slice(7), sequence = custom ? custom.split(',') : SEQUENCES[what], gap = Number(parts.find((part) => /^\d+$/.test(part)) || 450), css = experimentCss(parts);
     const layout = (parts.find((part) => part.startsWith('--layout=')) || '').slice(9), runs = Number((parts.find((part) => part.startsWith('--runs=')) || '--runs=1').slice(7));
     if (!sequence && what !== 'start') throw new Error('Use: trace start|grid|dock|list [gap ms] [--css=file] [--layout=grid|dock|list] [--runs=n]');
     await withPage(async (page) => {

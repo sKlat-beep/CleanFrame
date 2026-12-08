@@ -71,7 +71,7 @@ async function settle(page) {
     await Promise.all([...document.images].map(i => i.complete ? 0 : i.decode().catch(() => {})));
   });
   await raf2(page);
-  await page.waitForTimeout(400); // JS-timed focus and veil changes that CSS animation control does not cover
+  await page.waitForTimeout(800); // JS-timed focus, veil and Grid settle changes (up to about 600 ms) that CSS animation control does not cover
   await raf2(page);
 }
 const call = (page, method, ...args) => page.evaluate(([m, a]) => ShoreQA[m](...a), [method, args]);
