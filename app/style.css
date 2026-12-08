@@ -23,7 +23,12 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 .stage [data-z]{cursor:pointer}
 .stage .ico{fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .home{position:absolute;left:0;top:0;width:1920px;height:1080px}
-.bg{position:absolute;left:0;top:0;width:1920px;height:1080px}
+/* The photo and its overlays keep their own layer. On the stage layer they were repainted with every change to the
+   interface drawn over them, and the TV, which paints in software, had often evicted the decoded photo by then and
+   spent about 280 ms decoding it again. The small Home preview behind Settings pages keeps the original painting,
+   because a hinted layer would be shown there as a scaled-down copy. */
+.bg{position:absolute;left:0;top:0;width:1920px;height:1080px;will-change:transform}
+.at-appearance .bg,.at-wallpaper .bg{will-change:auto}
 .photo{position:absolute;left:0;top:0;width:1920px;height:1080px;max-width:none;object-fit:cover;object-position:50% 50%}
 .scrim{position:absolute;left:0;top:560px;width:1920px;height:520px;background:linear-gradient(to bottom,rgba(4,10,12,0),rgba(4,10,12,.42) 70%,rgba(4,10,12,.52))}
 .shade{position:absolute;left:0;top:0;width:1920px;height:300px;background:linear-gradient(to bottom,rgba(4,10,12,.32),rgba(4,10,12,.14) 150px,rgba(4,10,12,0))}
@@ -32,7 +37,9 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 .tone-light .ut-dim{background:radial-gradient(ellipse 640px 240px at 1620px 104px,rgba(10,8,6,.30),rgba(10,8,6,0))}
 .bg-photo .ut-dim{display:block}
 .bg-dark .bg,.bg-light .bg{display:none}
-.is-sheet .home,.is-sheet .bg{visibility:hidden}
+/* A sheet is opaque and covers the stage, so the photo layer stays as it is underneath: hiding it made the engine
+   throw its painting away and paint it again on the way back to Home. */
+.is-sheet .home{visibility:hidden}
 
 /* Caption: the clock, or the name of the mode Home is in */
 .caption{position:absolute;left:140px;top:72px;display:flex;flex-direction:column;max-width:1040px}
