@@ -29,6 +29,9 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
    down: painting the photo again at preview size meant another decode of the photo each time a page opened. */
 .bg{position:absolute;left:0;top:0;width:1920px;height:1080px;will-change:transform}
 .photo{position:absolute;left:0;top:0;width:1920px;height:1080px;max-width:none;object-fit:cover;object-position:50% 50%}
+/* Until the first photo is in place the photo layer has only its shading to show, over a ground that is nearly black
+   already. Painting that shading cost the TV three passes at start (about 630 ms of painting), so it waits for the photo. */
+.is-bare .bg{visibility:hidden}
 .scrim{position:absolute;left:0;top:560px;width:1920px;height:520px;background:linear-gradient(to bottom,rgba(4,10,12,0),rgba(4,10,12,.42) 70%,rgba(4,10,12,.52))}
 .shade{position:absolute;left:0;top:0;width:1920px;height:300px;background:linear-gradient(to bottom,rgba(4,10,12,.32),rgba(4,10,12,.14) 150px,rgba(4,10,12,0))}
 .tone-light .shade{background:linear-gradient(to bottom,rgba(4,10,12,.42),rgba(4,10,12,.2) 160px,rgba(4,10,12,0))}
