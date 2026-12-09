@@ -103,10 +103,15 @@ async function launchSample(name, runs) {
 async function panelSample(group, action, keys) {
   const name = 'TV settings ' + group;
   const ms = await page.evaluate(action => { const start = performance.now(); const r = ShoreQA.activate(action); return r ? performance.now() - start : -1; }, action);
-  await page.waitForTimeout(300);
-  (report.panelOpens = report.panelOpens || []).push({ name, openMs: ms });
+  const valuesMs = await page.evaluate(() => new Promise(done => {
+    const start = performance.now(), shown = () => document.querySelector('#appearance .is-info, #appearance [data-action="sound.volume"]');
+    (function poll() { if (shown()) done(performance.now() - start); else if (performance.now() - start > 3000) done(-1); else setTimeout(poll, 10); }());
+  }));
+  await page.waitForTimeout(150);
+  (report.panelOpens = report.panelOpens || []).push({ name, openMs: ms, valuesAfterMs: valuesMs });
   check(name + ': page opened with one focus', ms >= 0 && (await call('where')).focusCount <= 1, { ms, where: await call('where') });
-  check(name + ': open within key budget', ms < report.budgets.keyMaximumMs, { openMs: ms });
+  check(name + ': open within key budget while the TV read blocks for 150 ms', ms < report.budgets.keyMaximumMs, { openMs: ms });
+  check(name + ': values arrive after the page is drawn', valuesMs >= 0, { valuesAfterMs: valuesMs });
   await sample(name + ' navigation', keys);
   await call('nav', 'back'); await page.waitForTimeout(150);
 }
@@ -138,19 +143,21 @@ try {
       launch(id, ok) { window.__launchAt = performance.now(); setTimeout(ok, 0); }
     }, systeminfo: { getCapability: key => { if (key !== 'http://tizen.org/feature/tv.audio') throw Error('unexpected capability ' + key); return true; } } };
     // Minimum copy of the TV audio, network and product-info mocks in check-browser.mjs, for the Sound, Network and TV information pages.
+    // Each first read blocks for 150 ms, as a blocking call into the TV does, so a page that reads before it draws misses the key budget.
+    const blockLikeTheTv = () => { const until = performance.now() + 150; while (performance.now() < until) { /* busy */ } };
     const audio = { volume: 40, muted: false };
     tizen.tvaudiocontrol = {
-      getVolume() { return audio.volume; }, setVolume(v) { audio.volume = v; }, isMute() { return audio.muted; }, setMute(m) { audio.muted = m; },
+      getVolume() { blockLikeTheTv(); return audio.volume; }, setVolume(v) { audio.volume = v; }, isMute() { return audio.muted; }, setMute(m) { audio.muted = m; },
       getOutputMode() { return 'DOLBY'; }, setVolumeChangeListener() {}, unsetVolumeChangeListener() {}
     };
     window.webapis = {
       network: {
-        getActiveConnectionType() { return 1; }, getIp() { return '192.168.1.20'; }, getMac() { return 'AA:BB:CC:00:11:22'; },
+        getActiveConnectionType() { blockLikeTheTv(); return 1; }, getIp() { return '192.168.1.20'; }, getMac() { return 'AA:BB:CC:00:11:22'; },
         getDns() { return '192.168.1.1'; }, getGateway() { return '192.168.1.1'; }, getTVName() { return 'Living room Frame'; },
         getWiFiSsid() { return 'HomeNet'; }, getWiFiSignalStrengthLevel() { return 4; }
       },
       productinfo: {
-        getModel() { return 'QA50LS03T'; }, getRealModel() { return 'QE50LS03TAUXXU'; }, getFirmware() { return 'T-TKP7AKUC-1234'; },
+        getModel() { blockLikeTheTv(); return 'QA50LS03T'; }, getRealModel() { return 'QE50LS03TAUXXU'; }, getFirmware() { return 'T-TKP7AKUC-1234'; },
         isUdPanelSupported() { return true; }, is8KPanelSupported() { return false; }, isOledPanelSupported() { return false; }, getDuid() { return 'PRIVATE-DUID-0001'; }
       },
       avinfo: { isHdrTvSupport() { return true; } }

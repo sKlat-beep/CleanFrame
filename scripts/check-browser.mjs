@@ -530,17 +530,69 @@ try {
     await current.screenshot({ path: out + 'tv-information.png' });
     await closePage(); await page({ noTvSettings: true }); await group('samsung');
     for (const [action, what] of [['samsung.sound', 'Sound control'], ['samsung.network', 'Network information'], ['samsung.system', 'TV information']]) {
-      await act(action); await current.waitForSelector('[data-action="panel.retry"]');
+      await act(action); await current.waitForSelector('[data-action="panel.retry"]:not(.is-disabled)');
       check(what + ' reports unavailable when the API is absent', (await text()).includes(what + ' is unavailable on this TV.') && !(await current.locator('[data-action="sound.volume"]').count()), await text());
       await nav('back');
       check(what + ' unavailable state stays escapable', (await state()).settingsGroup === 'samsung');
     }
-    await closePage(); await page({ audioCapability: false }); await group('samsung'); await act('samsung.sound'); await current.waitForSelector('[data-action="panel.retry"]');
+    await closePage(); await page({ audioCapability: false }); await group('samsung'); await act('samsung.sound'); await current.waitForSelector('[data-action="panel.retry"]:not(.is-disabled)');
     check('A false tv.audio capability hides the sound controls', (await text()).includes('Sound control is unavailable on this TV.') && await current.evaluate(() => !document.querySelector('[data-action="sound.volume"]')));
-    await closePage(); await page({ audioFails: true }); await group('samsung'); await act('samsung.sound'); await current.waitForSelector('[data-action="panel.retry"]');
+    await closePage(); await page({ audioFails: true }); await group('samsung'); await act('samsung.sound'); await current.waitForSelector('[data-action="panel.retry"]:not(.is-disabled)');
     check('A throwing audio API shows an error, not a crash', (await text()).includes('could not read the volume'));
-    await closePage(); await page({ mock: false }); await group('samsung'); await act('samsung.network'); await current.waitForSelector('[data-action="panel.retry"]');
+    await closePage(); await page({ mock: false }); await group('samsung'); await act('samsung.network'); await current.waitForSelector('[data-action="panel.retry"]:not(.is-disabled)');
     check('Browser preview says the TV is needed', (await text()).includes('Open CleanFrame on the TV'));
+  });
+  await run('TV pages draw before they read the TV', async () => {
+    const text = () => current.locator('#stage').innerText();
+    const count = () => current.evaluate(() => {
+      const net = webapis.network, audio = tizen.tvaudiocontrol, readNet = net.getActiveConnectionType, readVolume = audio.getVolume;
+      window.__reads = { network: 0, sound: 0 };
+      net.getActiveConnectionType = function () { __reads.network++; return readNet.call(net); };
+      audio.getVolume = function () { __reads.sound++; return readVolume.call(audio); };
+    });
+    // Everything inside one evaluate runs in the task that handles the key, so it shows the page as the first frame will draw it.
+    const openNow = (action, then) => current.evaluate(([a, keys]) => {
+      const opened = ShoreQA.activate(a), first = { group: opened && opened.settingsGroup, text: document.getElementById('stage').innerText, reads: Object.assign({}, window.__reads), focus: opened && opened.focusAction };
+      if (keys) ShoreQA.nav(keys);
+      return first;
+    }, [action, then || null]);
+    await page(); await group('samsung'); await count();
+    let first = await openNow('samsung.network');
+    check('Network opens at once, before the TV is asked', first.group === 'network' && first.text.includes('Reading from the TV') && first.reads.network === 0, first);
+    await current.waitForSelector('.section-network .is-info');
+    check('Network then reads the TV once and shows its lines', await current.evaluate(() => __reads.network) === 1 && (await text()).includes('192.168.1.20') && !(await text()).includes('Reading from the TV'));
+    await nav('back'); first = await openNow('samsung.network');
+    check('A second visit shows the last values at once and reads again', first.text.includes('192.168.1.20') && !first.text.includes('Reading from the TV') && first.reads.network === 1, first);
+    await current.waitForFunction(() => __reads.network === 2);
+    await nav('back'); first = await openNow('samsung.network', ['back']);
+    await current.evaluate(() => new Promise(r => setTimeout(r, 400)));
+    check('Leaving before the read starts cancels it', await current.evaluate(() => __reads.network) === 2 && (await state()).settingsGroup === 'samsung' && (await state()).focusAction === 'samsung.network', await current.evaluate(() => __reads));
+    first = await openNow('samsung.sound');
+    check('Sound opens at once on its first visit', first.group === 'sound' && first.text.includes('Reading from the TV') && first.reads.sound === 0, first);
+    await current.waitForSelector('[data-action="sound.volume"]');
+    check('Focus moves to the volume when the values arrive', (await state()).focusAction === 'sound.volume' && (await call('where')).focusCount === 1, (await state()).focusAction);
+    await nav('down');
+    check('Focus then moves normally', (await state()).focusAction === 'sound.mute');
+    await nav('back'); await current.evaluate(() => { __tv.audio.volume = 60; });
+    first = await openNow('samsung.sound');
+    check('A later visit shows the remembered volume and the remembered focus at once', /Volume\s*40/.test(first.text) && first.focus === 'sound.mute', first);
+    await current.waitForFunction(() => /60/.test(document.querySelector('.setting-level').textContent));
+    check('The remembered volume is replaced by the TV\'s real volume', (await state()).focusAction === 'sound.mute');
+    await nav('up', 'back'); await current.evaluate(() => { __tv.audio.volume = 20; });
+    first = await openNow('samsung.sound', ['right']);
+    check('A key pressed before the delayed read acts on the TV\'s real volume', /Volume\s*60/.test(first.text) && await current.evaluate(() => __tv.audio.volume) === 25 && await current.evaluate(() => /25/.test(document.querySelector('.setting-level').textContent)), [first.text.match(/Volume\s*\d+/), await current.evaluate(() => __tv.audio.volume)]);
+    await closePage(); await page({ audioFails: true }); await group('samsung');
+    first = await openNow('samsung.sound');
+    check('A failing read still opens the page first', first.group === 'sound' && first.text.includes('Reading from the TV') && first.focus === 'settings.back', first);
+    await current.waitForSelector('[data-action="panel.retry"]:not(.is-disabled)');
+    check('A failed read puts focus on Try again, as an immediate read did', (await state()).focusAction === 'panel.retry' && (await text()).includes('could not read the volume'), (await state()).focusAction);
+    await nav('ok'); await current.waitForSelector('[data-action="panel.retry"]:not(.is-disabled)');
+    check('Trying again keeps focus on Try again', (await state()).focusAction === 'panel.retry');
+    await closePage(); await page({ initiallyHidden: true, pauseHiddenFrames: true, waitReady: false, settleNetwork: false });
+    await current.waitForFunction(() => window.ShoreQA && typeof ShoreQA.scene === 'function');
+    await call('scene', 'settings'); await act('settings.group.samsung'); await act('samsung.system');
+    await current.waitForSelector('.section-system .is-info');
+    check('A hidden page, which gets no frames, still reads the TV', (await text()).includes('QA50LS03T'));
   });
   await run('Real catalogue and native launch boundary', async () => {
     await page(); await library();

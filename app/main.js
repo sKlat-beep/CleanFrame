@@ -1056,14 +1056,29 @@
     } else items = d.lines.map(function (line, i) { return { action: 'info.' + i, label: line.label, value: line.value, info: true, noArrow: true }; });
     return [{ id: t.group, title: '', items: items, reason: t.notice || '' }];
   }
+  /* A TV page (Sound, Network, TV information) is drawn before the TV is asked for its values. Each read is a blocking call
+     into the TV, 55 to 330 ms the first time on the 2022 model, and it used to run before the page could appear. The values
+     of the last successful read are shown at once on a later visit in the same session and replaced when the new read lands. */
+  var panelCache = {};
+  function afterFrame(run) {
+    var done = false;
+    function go() { if (!done) { done = true; run(); } }
+    window.requestAnimationFrame(function () { setTimeout(go, 0); });
+    setTimeout(go, 250); // A hidden page is given no frames.
+    return go;
+  }
   function loadPanel(t) {
-    var read = t.group === 'sound' ? FrameDevice.audio : t.group === 'network' ? FrameDevice.network : FrameDevice.info, started = perfOn ? perfNow() : 0;
-    t.loading = true; t.panelError = null;
+    var read = t.group === 'sound' ? FrameDevice.audio : t.group === 'network' ? FrameDevice.network : FrameDevice.info, started = perfOn ? perfNow() : 0, opening = !!t.readSoon;
+    var want = opening ? t.want : t.f.action === 'panel.retry' ? 'panel.retry' : '';
+    t.readSoon = null; t.loading = true; t.panelError = null;
     read(function (err, data) {
-      if (perfOn) perfAdd({ t: 'panel', at: started, group: t.group, d: perfSince(started), failed: !!err });
+      if (perfOn) perfAdd({ t: 'panel', at: started, group: t.group, d: perfSince(started), failed: !!err, kept: opening && !!t.data });
       if (top() !== t) return;
       t.loading = false; t.panelError = err ? err.message : null;
-      if (!err) { t.data = data; t.notice = ''; }
+      if (!err) { t.data = panelCache[t.group] = data; t.notice = ''; }
+      else if (opening) { t.data = null; delete panelCache[t.group]; }
+      // While a read is under way the page has no rows to focus, so focus falls back to the Back button. Put it where an immediate read would have.
+      if (want && t.f.action === 'settings.back') t.f.action = want;
       if (!err && t.group === 'sound' && !t.stopListen) t.stopListen = FrameDevice.audioListen(function () {
         if (top() !== t || t.loading) return;
         FrameDevice.audio(function (e, fresh) { if (top() === t && !e) { t.data = fresh; after(); } });
@@ -1071,7 +1086,14 @@
       after();
     });
   }
-  function openPanel(group) { openAppearance(group); var t = top(); t.data = null; t.notice = ''; loadPanel(t); }
+  function openPanel(group) {
+    var t;
+    openAppearance(group); t = top();
+    t.want = t.f.action; t.data = panelCache[group] || null; t.notice = ''; t.loading = true; t.panelError = null;
+    t.readSoon = afterFrame(function () { if (top() === t && t.readSoon) loadPanel(t); });
+  }
+  // A key pressed before the delayed read has run must act on the TV's real values, so the read runs first.
+  function panelReadNow(t) { if (t.readSoon) t.readSoon(); }
   function stopPanel(t) { if (t && t.stopListen) { t.stopListen(); t.stopListen = null; } }
   function nudgeVolume(t, step) {
     var d = t.data, level;
@@ -1131,7 +1153,9 @@
       if (t.f.column === undefined) t.f.column = detailLocation(t).column;
     },
     key: function (t, k) {
-      var at = detailLocation(t), row = at.row, column = at.column;
+      var at, row, column;
+      if (k !== 'back') panelReadNow(t);
+      at = detailLocation(t); row = at.row; column = at.column;
       if (k === 'back') { detailBack(); return; }
       if (k === 'ok') { detailOk(t, at.item); return; }
       if ((k === 'left' || k === 'right') && at.item.slider) { nudgeVolume(t, k === 'left' ? -5 : 5); return; }
@@ -1146,6 +1170,7 @@
     },
     point: function (t, z, i, action) {
       if (z !== 'detail') return;
+      panelReadNow(t);
       detailRows(t).some(function (items) { return items.some(function (item, column) {
         if (item.action !== action) return false;
         detailFocus(t, item, column); detailOk(t, item); return true;

@@ -38,6 +38,8 @@ function sdb(args, timeout = 20000) {
   catch (error) { return `${error.stdout || ''}${error.stderr || ''}`.replace(/\r/g, '') || `FAILED ${error.code || error.message}`; }
 }
 function connectDevice() {
+  /* A second connect request to a TV that is already connected can be refused, so look at the device list first. */
+  if (sdb(['devices']).split(String.fromCharCode(10)).some((line) => line.startsWith(SERIAL) && line.slice(SERIAL.length).trim().split(/[ 	]+/)[0] === 'device')) return;
   const out = sdb(['connect', device.host]);
   if (!/connected/.test(out)) throw new Error('The TV did not accept the SDB connection. It may be asleep: switch it off at the wall, wait ten seconds and power it on.');
 }
@@ -55,17 +57,28 @@ async function attach() {
     if (match) port = Number(match[1]);
   }
   if (!port) throw new Error('The inspector launch did not report a port.');
-  /* The TV picks a new inspector port each time, and Windows reserves some port ranges, so forward a port this
-     computer reports as free instead of reusing the TV's number. */
+  /* The inspector listens on the TV's own network address, so talk to it there. Only when the network refuses that
+     does the tool fall back to an SDB port forward. The TV picks a new inspector port each time and Windows reserves
+     some port ranges, so the forward uses a port this computer reports as free. A forward that has stopped passing
+     traffic accepts a connection and never answers, which is why every request here has a time limit. */
   const previous = readJson(path.join(OUT, 'session.json'), null);
   if (previous && previous.local) sdb(['-s', SERIAL, 'forward', '--remove', `tcp:${previous.local}`]);
-  const local = await freePort(), forwarded = sdb(['-s', SERIAL, 'forward', `tcp:${local}`, `tcp:${port}`]);
-  if (/error/i.test(forwarded)) throw new Error(`SDB could not forward the inspector port: ${forwarded.trim()}`);
-  for (let i = 0; i < 40; i++) {
-    try { if ((await pageTarget(local))) break; } catch (error) { /* The inspector is still starting. */ }
+  let session = { via: 'tv', port, remote: port, at: Date.now() };
+  for (let i = 0; i < 12; i++) {
+    try { if ((await pageTarget(session))) break; } catch (error) { /* The inspector is still starting, or the port is not reachable. */ }
     await sleep(250);
+    if (i === 11) session = null;
   }
-  writeJson(path.join(OUT, 'session.json'), { port: local, local, remote: port, at: Date.now() });
+  if (!session) {
+    const local = await freePort(), forwarded = sdb(['-s', SERIAL, 'forward', `tcp:${local}`, `tcp:${port}`]);
+    if (/error/i.test(forwarded)) throw new Error(`SDB could not forward the inspector port: ${forwarded.trim()}`);
+    session = { via: 'forward', port: local, local, remote: port, at: Date.now() };
+    for (let i = 0; i < 40; i++) {
+      try { if ((await pageTarget(session))) break; } catch (error) { /* The inspector is still starting. */ }
+      await sleep(250);
+    }
+  }
+  writeJson(path.join(OUT, 'session.json'), session);
   /* The target exists before the launcher has finished starting. Wait until its hooks answer. */
   await withPage(async (page) => {
     for (let i = 0; i < 80; i++) {
@@ -83,18 +96,19 @@ function freePort() {
     server.listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => resolve(port)); });
   });
 }
-async function pageTarget(port) {
-  const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+async function pageTarget(session) {
+  const address = `${session.via === 'tv' ? device.host : '127.0.0.1'}:${session.port}`;
+  const list = await (await fetch(`http://${address}/json`, { signal: AbortSignal.timeout(4000) })).json();
   const target = list.find((item) => item.type === 'page');
   if (!target) return null;
-  /* The TV reports its own port in the socket address; use the forwarded one. */
-  target.webSocketDebuggerUrl = target.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${port}`);
+  /* The TV reports its own idea of the address in the socket link; use the one that was reached. */
+  target.webSocketDebuggerUrl = target.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, `ws://${address}`);
   return target;
 }
 async function openPage() {
   const session = readJson(path.join(OUT, 'session.json'), null);
   if (!session) throw new Error('No inspector session. Run: node scripts/tv-perf.mjs attach');
-  const target = await pageTarget(session.port).catch(() => null);
+  const target = await pageTarget(session).catch(() => null);
   if (!target) throw new Error('The inspector session has ended. Run: node scripts/tv-perf.mjs attach');
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   let seq = 0;
@@ -104,7 +118,11 @@ async function openPage() {
     if (data.id && waiting.has(data.id)) { waiting.get(data.id)(data); waiting.delete(data.id); }
     else listeners.forEach((listener) => listener(data));
   };
-  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = () => reject(new Error('The inspector socket did not open.')); });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('The inspector socket did not open in time.')), 8000);
+    socket.onopen = () => { clearTimeout(timer); resolve(); };
+    socket.onerror = () => { clearTimeout(timer); reject(new Error('The inspector socket did not open.')); };
+  });
   function send(method, params = {}, timeout = 30000) {
     const id = ++seq;
     return new Promise((resolve, reject) => {
@@ -253,7 +271,7 @@ const SCENARIOS = {
   'grid-real': { layout: 'grid', real: true }, 'grid-30': { layout: 'grid', count: 30 }, 'grid-30-colour': { layout: 'grid', count: 30, tiles: 'color' },
   'dock-30': { layout: 'dock', count: 30 }, 'list-30': { layout: 'list', count: 30 },
   'grid-30-held': { layout: 'grid', count: 30, held: true }, 'dock-30-held': { layout: 'dock', count: 30, held: true }, 'list-30-held': { layout: 'list', count: 30, held: true },
-  settings: { layout: 'grid', real: true, settings: true }, launch: { layout: 'grid', real: true, launch: true }
+  settings: { layout: 'grid', real: true, settings: true }, 'settings-twice': { layout: 'grid', real: true, settings: true, twice: true }, launch: { layout: 'grid', real: true, launch: true }
 };
 const COUNTERS = ['ScriptDuration', 'LayoutDuration', 'RecalcStyleDuration', 'TaskDuration', 'LayoutCount', 'RecalcStyleCount'];
 async function counters(page) {
@@ -408,7 +426,7 @@ function startSummary(events) {
     paintingWorkMs: sum('RasterTask'), paintingTasks: rasters.length, imageDecodeMs: sum('SoftwareImageDecodeTaskImpl::RunOnWorkerThread'), mainThreadWaitingOnPaintMs: sum('ProxyMain::BeginMainFrame::commit'),
     scriptMs: sum('EvaluateScript') + sum('FunctionCall'), styleAndLayoutMs: sum('UpdateLayoutTree') + sum('Layout'), parseMs: sum('ParseHTML') };
 }
-async function settingsWalk(page) {
+async function settingsWalk(page, twice) {
   const seen = {};
   await toUtil(page, 'util.settings');
   await step(page, 'ok', 900);
@@ -416,7 +434,8 @@ async function settingsWalk(page) {
   await toRow(page, 'settings.group.samsung');
   await step(page, 'ok', 900);
   seen.samsung = await page.evaluate('ShoreQA.actions()');
-  for (const group of ['sound', 'network', 'info']) {
+  /* With twice, every TV page is opened a second time, which shows a visit that can reuse the values of the first. */
+  for (const group of twice ? ['sound', 'network', 'info', 'sound', 'network', 'info'] : ['sound', 'network', 'info']) {
     const action = seen.samsung.find((item) => new RegExp(group === 'info' ? 'info|system|about' : group, 'i').test(item));
     if (!action) { seen[group] = 'no row found'; continue; }
     await toRow(page, action);
@@ -454,7 +473,7 @@ async function runScenario(page, name, rounds, withTrace, css, js) {
   const boot = (await page.evaluate('ShoreQA.perf()')).boot, startAt = await page.evaluate('performance.now()'), before = await counters(page);
   let extra = null, keys = 0, trace = null;
   async function drive() {
-    if (spec.settings) { extra = await settingsWalk(page); return; }
+    if (spec.settings) { extra = await settingsWalk(page, spec.twice); return; }
     if (spec.launch) { extra = await launchWalk(page, rounds); return; }
     const sequence = spec.held ? HELD[spec.layout] : SEQUENCES[spec.layout];
     for (let round = 0; round < rounds; round++) {
@@ -604,7 +623,7 @@ function printSuite(result) {
 
 /* ---------- Commands ---------- */
 const commands = {
-  async attach() { const port = await attach(); console.log(`Inspector attached on local port ${port}.`); },
+  async attach() { await attach(); console.log(`Inspector attached ${readJson(path.join(OUT, 'session.json')).via === 'tv' ? 'directly on the TV' : 'through an SDB port forward'}.`); },
   async stop() { console.log(stopApp().trim()); },
   async launch() { console.log(launchApp().replace(APP, '<app>').trim()); },
   async backup() { console.log(await withPage(backupPrefs)); },
