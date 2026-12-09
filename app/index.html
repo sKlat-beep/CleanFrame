@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CleanFrame</title>
 <link rel="stylesheet" href="assets/fonts.css">
+<!-- The interface font is asked for here, as soon as its rule is known. Without this the request only went out when the
+     first screen was built, the file arrived after the first frame, and all text was laid out and painted a second time. -->
+<script>if (document.fonts && document.fonts.load) document.fonts.load('500 28px Manrope').then(null, function () {});</script>
 <link rel="stylesheet" href="assets/typefaces.css">
 <link rel="stylesheet" href="assets/private-fonts.css">
 <link rel="stylesheet" href="style.css">

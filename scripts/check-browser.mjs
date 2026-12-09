@@ -572,6 +572,15 @@ try {
     const next = await photo();
     check('A change of wallpaper still decodes before it swaps', next.decodes >= 7 && next.mode !== 'sync' && next.shown, next);
   });
+  await run('The interface font is asked for from the page head', async () => {
+    // Asked for late, the font arrives after the first frame and all text is laid out and painted twice.
+    await page();
+    const font = await current.evaluate(() => {
+      const asked = performance.getEntriesByType('resource').filter(e => /manrope[^/]*\.woff2/.test(e.name));
+      return { requests: asked.length, at: asked.length ? asked[0].startTime : null, scriptsBegin: window.__cfS };
+    });
+    check('The font is requested once, before the scripts begin', font.requests === 1 && font.at < font.scriptsBegin, font);
+  });
   await run('TV pages draw before they read the TV', async () => {
     const text = () => current.locator('#stage').innerText();
     const count = () => current.evaluate(() => {
