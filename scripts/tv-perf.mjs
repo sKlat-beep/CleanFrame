@@ -149,6 +149,12 @@ async function backupPrefs(page) {
   writeJson(path.join(OUT, 'prefs-backup.json'), { key: PREFS, raw });
   return { bytes: raw.length, file: path.relative(ROOT, file) };
 }
+/* Before any run that changes preferences: save what the owner has now, so the run puts back today's state and not an
+   older backup. Preferences that still hold a timing app were left by a run that did not finish, and are not saved. */
+async function freshBackup(page) {
+  const raw = await page.evaluate(`localStorage.getItem(${JSON.stringify(PREFS)})`);
+  return typeof raw === 'string' && raw && !raw.includes('ZzQq') ? backupPrefs(page) : null;
+}
 async function restorePrefs(page) {
   const backup = readJson(path.join(OUT, 'prefs-backup.json'));
   await page.evaluate(`localStorage.setItem(${JSON.stringify(PREFS)}, ${JSON.stringify(backup.raw)})`);
@@ -697,6 +703,7 @@ const commands = {
     connectDevice(); launchApp(); await sleep(3000);
     /* Start from an empty recorder log, so nothing from an earlier run can crowd out this run's entries. */
     await attach();
+    await withPage(freshBackup);
     await withPage((page) => page.evaluate(`localStorage.removeItem(${JSON.stringify(LOG)})`));
     /* Stopping the launcher while it is in front makes the TV restart it by itself in a normal, non-inspector process. */
     stopApp(); await sleep(12000);
@@ -749,6 +756,7 @@ const commands = {
     if (!list.length) throw new Error(`Use: scenario <all|${Object.keys(SCENARIOS).join('|')}>... [--rounds=2]`);
     await withPage(async (page) => {
       await page.send('Performance.enable');
+      await freshBackup(page);
       try {
         for (const name of list) {
           const result = await runScenario(page, name, rounds, parts.includes('--trace'), experimentCss(parts), experimentJs(parts));
@@ -784,6 +792,7 @@ const commands = {
     if (!sequence && what !== 'start') throw new Error('Use: trace start|grid|dock|list [gap ms] [--css=file] [--layout=grid|dock|list] [--runs=n]');
     await withPage(async (page) => {
       await page.send('Page.enable');
+      if (layout) await freshBackup(page);
       if (layout) await page.evaluate(`localStorage.setItem(${JSON.stringify(PREFS)}, ${JSON.stringify(JSON.stringify(scenarioPrefs(layout, 30)))})`);
       const script = what === 'start' ? await applyCssAtStart(page, css) : null;
       try {
@@ -806,7 +815,7 @@ const commands = {
   async layers(layout, countText = '30') {
     const result = await withPage(async (page) => {
       let tree = null;
-      if (layout) { await page.evaluate(`localStorage.setItem(${JSON.stringify(PREFS)}, ${JSON.stringify(JSON.stringify(scenarioPrefs(layout, Number(countText))))})`); await reload(page); }
+      if (layout) { await freshBackup(page); await page.evaluate(`localStorage.setItem(${JSON.stringify(PREFS)}, ${JSON.stringify(JSON.stringify(scenarioPrefs(layout, Number(countText))))})`); await reload(page); }
       try { return await dump(); } finally { if (layout) { await restorePrefs(page); await reload(page); } }
       async function dump() {
       page.on((message) => { if (message.method === 'LayerTree.layerTreeDidChange' && message.params.layers) tree = message.params.layers; });

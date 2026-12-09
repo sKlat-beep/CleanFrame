@@ -53,7 +53,7 @@ Two facts about this engine (Chromium 85 on Tizen 6.5) decide which numbers can 
 | Command | What it does |
 |---|---|
 | `install` | Builds the package from `app/`, signs it with the profile in `.local/signing.json` and installs it on the TV. It passes absolute paths to Samsung's `tizen` tool, which otherwise resolves relative paths inside its own folder. |
-| `backup`, `restore` | Copies the saved preferences from the TV to `.local/perf/`, and writes them back and verifies them. Scripted scenarios change preferences, so every scenario restores them itself. |
+| `backup`, `restore` | Copies the saved preferences from the TV to `.local/perf/`, and writes them back and verifies them. Every scripted run changes preferences, so it saves the current ones first and puts them back at the end. |
 | `starts --runs=32` | Restarts the launcher in a normal process that many times and prints one line per start: when the scripts began, when the first frame was drawn, when the photo was in place and how long the main thread was blocked. |
 | `scenario <name> --trace` | Runs a scripted walk with the arrow keys (`grid-real`, `grid-30`, `dock-30`, `list-30`, their `-held` forms, `settings`, `settings-twice`, `launch`) and prints key press to frame drawn for each kind of move. |
 | `trace grid --keys=up,right,right` | Records an engine trace during any key sequence. With `--invalidations` the trace also holds the engine's list of layers and the rectangles it repainted, with a reason for each. That list is the fastest way to learn what a slow key press repaints. |
