@@ -2,6 +2,64 @@
 (function () {
   'use strict';
 
+  /* ---------- Timing recorder ----------
+     Inert unless localStorage 'cleanframe.perf' is '1'. It never changes behaviour: it stamps times, keeps a short
+     list in memory and saves it while the launcher is idle or hidden, so a measured moment never contains a save.
+     Every entry is append-only: t is the kind, at is milliseconds since the page started, b is this start's boot
+     number (a new number means a cold start) and w is the wall clock. docs/testing.md explains the readback. */
+  var PERF_FLAG = 'cleanframe.perf', PERF_LOG = 'cleanframe.perf.log.v1', PERF_KEEP = { key: 250, long: 300, other: 250 };
+  var perfOn = false, perfBoot = String(Date.now()) + '-' + Math.floor(Math.random() * 1e6), perfBuf = [], perfSaveTimer = 0, perfHiddenAt = 0, perfT = {};
+  try { perfOn = window.localStorage.getItem(PERF_FLAG) === '1' && !!window.performance && typeof window.performance.now === 'function'; } catch (perfError) { perfOn = false; }
+  function perfNow() { return Math.round(window.performance.now() * 10) / 10; }
+  function perfSince(start) { return Math.round((window.performance.now() - start) * 10) / 10; }
+  function perfSave() {
+    var all, raw, kept;
+    clearTimeout(perfSaveTimer);
+    if (!perfOn || !perfBuf.length) return;
+    try {
+      raw = window.localStorage.getItem(PERF_LOG); all = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(all)) all = [];
+      all = all.concat(perfBuf);
+      /* Each kind keeps its own newest entries, so a burst of key presses or long tasks cannot crowd out the rare starts. */
+      kept = { key: 0, long: 0, other: 0 };
+      all = all.reverse().filter(function (entry) { var kind = entry.t === 'key' || entry.t === 'long' ? entry.t : 'other'; kept[kind]++; return kept[kind] <= PERF_KEEP[kind]; }).reverse();
+      window.localStorage.setItem(PERF_LOG, JSON.stringify(all));
+    } catch (err) { /* A full or blocked store loses timings only. */ }
+    perfBuf = [];
+  }
+  function perfAdd(entry) {
+    entry.b = perfBoot; entry.w = Date.now();
+    perfBuf.push(entry);
+    clearTimeout(perfSaveTimer); perfSaveTimer = setTimeout(perfSave, 1500);
+  }
+  /* f1 is when the first frame after the work begins and f2 the frame after it, by which time f1 has been drawn. */
+  function perfFrames(entry, start) {
+    window.requestAnimationFrame(function () {
+      entry.f1 = perfSince(start);
+      window.requestAnimationFrame(function () { entry.f2 = perfSince(start); perfAdd(entry); });
+    });
+  }
+  function perfView() { var t = top(); return t.id + (t.group ? ':' + t.group : ''); }
+  function perfObserve(type, record) {
+    try { new window.PerformanceObserver(function (list) { list.getEntries().forEach(record); }).observe({ type: type, buffered: true }); }
+    catch (err) { /* This engine does not report this kind. */ }
+  }
+  function perfStart() {
+    var timing = window.performance.timing || {}, origin = timing.navigationStart || 0, done = perfNow();
+    perfAdd({ t: 'boot', at: done, hidden: !!document.hidden, layout: S.c.layout, tiles: S.c.tiles, apps: S.c.home.length,
+      nav: { fetch: timing.fetchStart - origin, response: timing.responseEnd - origin, dom: timing.domLoading - origin },
+      scripts: window.__cfS || 0, main: perfT.main, init: perfT.init, look: perfT.look });
+    perfFrames({ t: 'boot-frame', at: done }, done);
+    window.addEventListener('load', function () { perfAdd({ t: 'load', at: perfNow(), interactive: timing.domInteractive - origin }); });
+    perfObserve('paint', function (e) { perfAdd({ t: 'paint', at: Math.round(e.startTime * 10) / 10, name: e.name }); });
+    perfObserve('longtask', function (e) { perfAdd({ t: 'long', at: Math.round(e.startTime * 10) / 10, d: Math.round(e.duration) }); });
+  }
+  function perfVisibility(start) {
+    if (document.hidden) { perfHiddenAt = start; perfAdd({ t: 'hide', at: start }); perfSave(); return; }
+    perfFrames({ t: 'show', at: start, away: perfHiddenAt ? Math.round(start - perfHiddenAt) : -1, h: perfSince(start) }, start);
+  }
+  if (perfOn) perfT.main = perfNow();
+
   /* ---------- Bundled data ---------- */
   var ASSETS = 'assets/', ICONS = ASSETS + 'icons/', WP = ASSETS + 'wallpapers/';
   var CAP = 30, WATCHED_MAX = 6, SCRIM_Y = 560;
@@ -478,14 +536,18 @@
     });
   }
   function launch(id) {
-    var a = app(id), c;
+    var a = app(id), c, started = perfOn ? perfNow() : 0;
     if (!a || busy) return;
     c = next(S.c.home.slice(), S.c.recent.slice());
     if (S.c.home.indexOf(id) >= 0) c.lastApp = id;
     c.watched = [id].concat(without(S.c.watched, id)).slice(0, WATCHED_MAX);
     write(c, 'Last app');
     S.press = id; S.lastLaunch = a.name;
-    perform(a.name, function (done) { FrameDevice.launchApp(a.appId, done); });
+    perform(a.name, function (done) {
+      var call = perfOn ? perfNow() : 0;
+      FrameDevice.launchApp(a.appId, function (err) { if (perfOn) perfAdd({ t: 'launch-done', at: perfNow(), d: perfSince(call), failed: !!err }); done(err); });
+      if (perfOn) perfAdd({ t: 'launch', at: call, pre: Math.round((call - started) * 10) / 10, api: perfSince(call) });
+    });
   }
   function refreshCatalog() {
     var request, oldFocus;
@@ -994,13 +1056,29 @@
     } else items = d.lines.map(function (line, i) { return { action: 'info.' + i, label: line.label, value: line.value, info: true, noArrow: true }; });
     return [{ id: t.group, title: '', items: items, reason: t.notice || '' }];
   }
+  /* A TV page (Sound, Network, TV information) is drawn before the TV is asked for its values. Each read is a blocking call
+     into the TV, 55 to 330 ms the first time on the 2022 model, and it used to run before the page could appear. The values
+     of the last successful read are shown at once on a later visit in the same session and replaced when the new read lands. */
+  var panelCache = {};
+  function afterFrame(run) {
+    var done = false;
+    function go() { if (!done) { done = true; run(); } }
+    window.requestAnimationFrame(function () { setTimeout(go, 0); });
+    setTimeout(go, 250); // A hidden page is given no frames.
+    return go;
+  }
   function loadPanel(t) {
-    var read = t.group === 'sound' ? FrameDevice.audio : t.group === 'network' ? FrameDevice.network : FrameDevice.info;
-    t.loading = true; t.panelError = null;
+    var read = t.group === 'sound' ? FrameDevice.audio : t.group === 'network' ? FrameDevice.network : FrameDevice.info, started = perfOn ? perfNow() : 0, opening = !!t.readSoon;
+    var want = opening ? t.want : t.f.action === 'panel.retry' ? 'panel.retry' : '';
+    t.readSoon = null; t.loading = true; t.panelError = null;
     read(function (err, data) {
+      if (perfOn) perfAdd({ t: 'panel', at: started, group: t.group, d: perfSince(started), failed: !!err, kept: opening && !!t.data });
       if (top() !== t) return;
       t.loading = false; t.panelError = err ? err.message : null;
-      if (!err) { t.data = data; t.notice = ''; }
+      if (!err) { t.data = panelCache[t.group] = data; t.notice = ''; }
+      else if (opening) { t.data = null; delete panelCache[t.group]; }
+      // While a read is under way the page has no rows to focus, so focus falls back to the Back button. Put it where an immediate read would have.
+      if (want && t.f.action === 'settings.back') t.f.action = want;
       if (!err && t.group === 'sound' && !t.stopListen) t.stopListen = FrameDevice.audioListen(function () {
         if (top() !== t || t.loading) return;
         FrameDevice.audio(function (e, fresh) { if (top() === t && !e) { t.data = fresh; after(); } });
@@ -1008,7 +1086,14 @@
       after();
     });
   }
-  function openPanel(group) { openAppearance(group); var t = top(); t.data = null; t.notice = ''; loadPanel(t); }
+  function openPanel(group) {
+    var t;
+    openAppearance(group); t = top();
+    t.want = t.f.action; t.data = panelCache[group] || null; t.notice = ''; t.loading = true; t.panelError = null;
+    t.readSoon = afterFrame(function () { if (top() === t && t.readSoon) loadPanel(t); });
+  }
+  // A key pressed before the delayed read has run must act on the TV's real values, so the read runs first.
+  function panelReadNow(t) { if (t.readSoon) t.readSoon(); }
   function stopPanel(t) { if (t && t.stopListen) { t.stopListen(); t.stopListen = null; } }
   function nudgeVolume(t, step) {
     var d = t.data, level;
@@ -1068,7 +1153,9 @@
       if (t.f.column === undefined) t.f.column = detailLocation(t).column;
     },
     key: function (t, k) {
-      var at = detailLocation(t), row = at.row, column = at.column;
+      var at, row, column;
+      if (k !== 'back') panelReadNow(t);
+      at = detailLocation(t); row = at.row; column = at.column;
       if (k === 'back') { detailBack(); return; }
       if (k === 'ok') { detailOk(t, at.item); return; }
       if ((k === 'left' || k === 'right') && at.item.slider) { nudgeVolume(t, k === 'left' ? -5 : 5); return; }
@@ -1083,6 +1170,7 @@
     },
     point: function (t, z, i, action) {
       if (z !== 'detail') return;
+      panelReadNow(t);
       detailRows(t).some(function (items) { return items.some(function (item, column) {
         if (item.action !== action) return false;
         detailFocus(t, item, column); detailOk(t, item); return true;
@@ -1158,7 +1246,7 @@
   function render() {
     var t = top(), sheet = !!V[t.id].sheet, shown = wall(S.shown ? S.shown.wall : S.c.wall), palette = ADAPTIVE_INK[shown.id];
     var adaptive = applyAdaptiveInk(palette), tr = adaptive && palette.tr ? palette.tr.pol : shown.ut.tr, br = adaptive && palette.br ? palette.br.pol : shown.ut.br;
-    stage.className = 'stage bg-' + S.c.bg + ' l-' + S.c.layout + ' v-' + S.variant + ' m-' + (materialApplies() ? S.c.material : 'none') + ' f-' + S.c.focus + ' a-' + S.c.apps + ' t-' + S.c.tiles + ' u-' + S.c.controls + ' g-' + S.geom + ' tone-' + shown.tone + ' tr-' + tr + ' br-' + br + wallClasses(shown) + inkRungClasses(palette, adaptive) + ' at-' + t.id + ' font-' + homeFont() + (homeFont() !== 'manrope' ? ' font-custom' : '') + (S.fontSwitch ? ' is-font-switch' : '') + (adaptive ? ' has-adaptive-ink adaptive-tl-' + palette.tl.pol : '') + (!adaptive && shown.clockInk ? ' has-clock-ink' : '') + (!adaptive && shown.dockClockInk ? ' has-dock-clock-ink' : '') + (registeredMaterial(shown.id) ? ' registered-material' : '') + (sheet ? ' is-sheet' : '') + (S.reflow ? ' is-reflow' : '');
+    stage.className = 'stage bg-' + S.c.bg + ' l-' + S.c.layout + ' v-' + S.variant + ' m-' + (materialApplies() ? S.c.material : 'none') + ' f-' + S.c.focus + ' a-' + S.c.apps + ' t-' + S.c.tiles + ' u-' + S.c.controls + ' g-' + S.geom + ' tone-' + shown.tone + ' tr-' + tr + ' br-' + br + wallClasses(shown) + inkRungClasses(palette, adaptive) + ' at-' + t.id + ' font-' + homeFont() + (homeFont() !== 'manrope' ? ' font-custom' : '') + (S.fontSwitch ? ' is-font-switch' : '') + (adaptive ? ' has-adaptive-ink adaptive-tl-' + palette.tl.pol : '') + (!adaptive && shown.clockInk ? ' has-clock-ink' : '') + (!adaptive && shown.dockClockInk ? ' has-dock-clock-ink' : '') + (registeredMaterial(shown.id) ? ' registered-material' : '') + (sheet ? ' is-sheet' : '') + (S.reflow ? ' is-reflow' : '') + (S.shown ? '' : ' is-bare');
     if (!adaptive && shown.clockInk) stage.style.setProperty('--clock-ink', shown.clockInk);
     else stage.style.removeProperty('--clock-ink');
     if (!adaptive && shown.dockClockInk) stage.style.setProperty('--dock-clock-ink', shown.dockClockInk);
@@ -1408,6 +1496,34 @@
     setHTML(dockEmpty, empty ? '<p>No apps on Home</p><button type="button" tabindex="-1" class="btn' + (hs.zone === 'empty' ? ' is-focus' : '') + '" data-z="empty" data-i="0" data-action="home.add-apps">' + icon('plus') + '<span>Add apps</span></button>' : '');
   }
 
+  /* Grid faces keep a layer hint so a focus move needs no repainting. At rest that layer has a cost (see style.css), so
+     once a move has settled the focused tile is marked is-flat until it loses focus, and each tile that lost focus is
+     marked is-flat for a moment, two at a time, while no key is waiting. */
+  var gridFocusKey = '', gridStill = '', gridRest = { waiting: [], on: {}, timer: 0 };
+  function gridFlat(key, on) {
+    var el = ghIn._k && ghIn._k[key];
+    if (el) el.className = el.className.split(' ').filter(function (part) { return part && part !== 'is-flat'; }).join(' ') + (on ? ' is-flat' : '');
+  }
+  function gridRestStep() {
+    var batch = gridRest.waiting.splice(0, 2), key;
+    for (key in gridRest.on) if (gridRest.on.hasOwnProperty(key)) gridFlat(key, false);
+    gridRest.on = {};
+    if (gridStill !== gridFocusKey) { gridStill = gridFocusKey; gridFlat(gridStill, true); }
+    batch.forEach(function (k) { gridRest.on[k] = true; gridFlat(k, true); });
+    gridRest.timer = batch.length ? setTimeout(gridRestStep, 150) : 0;
+  }
+  function gridFocusMoved(key) {
+    var at;
+    if (key === gridFocusKey || REDUCED_MOTION) return;
+    if (gridFocusKey && gridRest.waiting.indexOf(gridFocusKey) < 0) gridRest.waiting.push(gridFocusKey);
+    at = gridRest.waiting.indexOf(key);
+    if (at >= 0) gridRest.waiting.splice(at, 1);
+    delete gridRest.on[key];
+    gridFocusKey = key; gridStill = '';
+    clearTimeout(gridRest.timer);
+    gridRest.timer = setTimeout(gridRestStep, 260);
+  }
+
   function renderGrid(hs) {
     var recent = gridRecent(), items = hs.items, n = items.length, anchor = clamp(hs.i, 0, Math.max(0, n - 1)), has = recent.length > 0, g = GH;
     var labelY = has ? 346 : 24, tilesY = has ? 392 : 70, rows = Math.ceil(n / g.COLS), entries = [], j, row, top, bottom, focusApp = hs.zone === 'apps', focusRecent = hs.zone === 'recent';
@@ -1423,6 +1539,7 @@
       if (top - scroll.grid < 24) scroll.grid = top - 24;
     }
     scroll.grid = clamp(scroll.grid, 0, Math.max(0, tilesY + Math.max(0, rows - 1) * g.TP + g.TS + 24 - g.VIEW_H));
+    gridFocusMoved(focusRecent && has ? 'r:' + recent[clamp(hs.r, 0, recent.length - 1)] : focusApp && n ? 'a:' + items[anchor].id : '');
     keyed(ghIn, entries, function (el, it) {
       var a, c, face, focus, sel;
       el.style.transform = 'translate3d(' + it.x + 'px,' + it.y + 'px,0)';
@@ -1434,7 +1551,7 @@
         setContent(el, 'r|' + it.id + '|' + S.c.tiles + '|' + S.c.bg + '|' + homeFont(), function () {
           return '<span class="gh-face" style="' + face + '">' + appMark(a, 200, 96, 88) + '<span class="gh-rname">' + esc(a.name) + '</span><span class="gh-resume">Resume</span></span>';
         });
-        el.className = 'gh-card' + (focus ? ' is-focus' : '') + (sel ? ' is-sel' : '') + (S.press === it.id ? ' is-press' : '');
+        el.className = 'gh-card' + (focus ? ' is-focus' : '') + (sel ? ' is-sel' : '') + (S.press === it.id ? ' is-press' : '') + ((focus ? gridStill === it.key : gridRest.on[it.key]) ? ' is-flat' : '');
         el.setAttribute('role', 'button'); el.setAttribute('aria-label', a.name + ', resume');
         attrs(el, 'recent', it.j, 'home.recent.' + it.id);
         return;
@@ -1443,7 +1560,7 @@
       setContent(el, 'a|' + it.id + '|' + S.c.tiles + '|' + S.c.apps + '|' + S.c.bg + '|' + homeFont(), function () {
         return '<span class="gh-face" style="' + face + '">' + (S.c.apps === 'text' ? '' : appMark(a, 150, 84, 74)) + (S.c.apps === 'icons' ? '' : '<span class="gh-name">' + esc(a.name) + '</span>') + '</span>';
       });
-      el.className = 'gh-t' + (focus ? ' is-focus' : '') + (sel ? ' is-sel' : '') + (S.press === it.id ? ' is-press' : '');
+      el.className = 'gh-t' + (focus ? ' is-focus' : '') + (sel ? ' is-sel' : '') + (S.press === it.id ? ' is-press' : '') + ((focus ? gridStill === it.key : gridRest.on[it.key]) ? ' is-flat' : '');
       el.setAttribute('role', 'button'); el.setAttribute('aria-label', a.name);
       attrs(el, 'app', it.i, 'home.app.' + it.id);
     });
@@ -1819,13 +1936,14 @@
   function registeredMaterial(id) { return S.c.bg === 'photo' && S.c.material === 'soft' && !!wall(id); }
   function matSrc(id, material) { return 'assets/materials/' + id + (material === 'soft' ? '-study-soft.jpg' : material === 'tint' ? '-field-clear.jpg' : '-field-frost.jpg'); }
   function fieldSrc(id, material) { return 'assets/materials/' + id + (material === 'soft' ? '-field-blur.jpg' : material === 'tint' ? '-field-clear.jpg' : '-field-frost.jpg'); }
-  function makeImg(cls, src) { var im = document.createElement('img'); im.className = cls; im.alt = ''; im._src = src; im.src = src; return im; }
-  function whenReady(im, done) {
+  /* An eager image is decoded while the frame that first shows it is painted. The engine holds that frame until the image is in it. */
+  function makeImg(cls, src, eager) { var im = document.createElement('img'); im.className = cls; im.alt = ''; im._src = src; if (eager) im.decoding = 'sync'; im.src = src; return im; }
+  function whenReady(im, done, eager) {
     var fin = false, timer = setTimeout(function () { finish(!!(im.complete && im.naturalWidth)); }, document.hidden ? 20000 : 8000);
     function finish(ok) { if (fin) return; fin = true; clearTimeout(timer); done(ok); }
     function ready() {
       // Hidden TV prelaunch may suspend decode even after a valid image loads.
-      if (document.hidden || !im.decode) { finish(true); return; }
+      if (eager || document.hidden || !im.decode) { finish(true); return; }
       im.decode().then(function () { finish(true); }, function () { finish(!!(im.complete && im.naturalWidth)); });
     }
     if (im.complete) { if (im.naturalWidth) ready(); else finish(false); }
@@ -1833,19 +1951,19 @@
   }
   function swapImg(k, im) { var old = IMG[k]; if (old === im) return; im.style.cssText = old.style.cssText; if (old.id) im.id = old.id; old.parentNode.replaceChild(im, old); IMG[k] = im; }
   function bundleKey(look) { return look.wall + '|' + look.material; }
-  function loadBundle(look, token, done) {
-    var imgs = { photo: makeImg('photo', WP + look.wall + '.jpg'), bg: makeImg('sheet-bg', WP + look.wall + '-panel.jpg') }, keys, left, allOk = true;
-    imgs.mat = makeImg('mat-img', matSrc(look.wall, look.material));
-    imgs.field = makeImg('ph-field-img', fieldSrc(look.wall, look.material));
-    imgs.fieldAlt = makeImg('ph-field-img', fieldSrc(look.wall, look.material));
-    imgs.utility = makeImg('ph-field-img', fieldSrc(look.wall, look.material));
-    imgs.utilityAlt = makeImg('ph-field-img', fieldSrc(look.wall, look.material));
+  function loadBundle(look, token, done, eager) {
+    var imgs = { photo: makeImg('photo', WP + look.wall + '.jpg', eager), bg: makeImg('sheet-bg', WP + look.wall + '-panel.jpg', eager) }, keys, left, allOk = true;
+    imgs.mat = makeImg('mat-img', matSrc(look.wall, look.material), eager);
+    imgs.field = makeImg('ph-field-img', fieldSrc(look.wall, look.material), eager);
+    imgs.fieldAlt = makeImg('ph-field-img', fieldSrc(look.wall, look.material), eager);
+    imgs.utility = makeImg('ph-field-img', fieldSrc(look.wall, look.material), eager);
+    imgs.utilityAlt = makeImg('ph-field-img', fieldSrc(look.wall, look.material), eager);
     keys = Object.keys(imgs); left = keys.length;
     keys.forEach(function (k) { whenReady(imgs[k], function (ok) {
       allOk = allOk && ok;
       if (--left || token !== wallToken) return;
       done(allOk ? { key: bundleKey(look), imgs: imgs } : null);
-    }); });
+    }, eager); });
   }
   function installBundle(bundle, look, previewOnly) {
     if (bundle) {
@@ -1870,6 +1988,10 @@
   function cancelLook() { wallToken++; S.pending = null; S.wallPending = null; S.lookError = null; }
   function setLook(patch, options) {
     var opts = options || {}, changes = cleanPatch(patch), target = lookOf(S.c), k, token, needs, needsFont, changed, loadedBundle = null, imageDone, fontDone, failed = false;
+    /* The first wallpaper has nothing on screen to protect, so it is put in place as soon as its files have loaded and is
+       decoded while its frame is painted. A change of wallpaper still decodes first and swaps on the next frame. At start
+       that separate decode cost the TV about 280 ms, because its answer only arrives two frames later. */
+    var eager = !!opts.startup && !committedBundle;
     for (k in changes) if (changes.hasOwnProperty(k)) target[k] = changes[k];
     changed = Object.keys(target).some(function (key) { return target[key] !== S.c[key]; });
     cancelLook(); S.err = null; token = wallToken;
@@ -1885,6 +2007,7 @@
       if (bundle) committedBundle = bundle;
       S.lookError = null; S.previewBundle = null;
       render(); syncRotation();
+      if (perfOn && opts.startup) perfAdd({ t: 'look', at: perfNow(), photo: !!bundle });
       if (reflow) window.requestAnimationFrame(function () { window.requestAnimationFrame(function () {
         if (frame !== reflowToken) return;
         S.reflow = false; stage.className = stage.className.replace(/\s+is-reflow/g, '');
@@ -1905,7 +2028,7 @@
     }
     function complete() {
       if (!imageDone || !fontDone || failed || token !== wallToken) return;
-      if (document.hidden) { finish(loadedBundle); return; }
+      if (eager || document.hidden) { finish(loadedBundle); return; }
       window.requestAnimationFrame(function () { if (!failed && token === wallToken) finish(loadedBundle); });
     }
     needs = target.bg === 'photo' && S.bundleKey !== bundleKey(target) && (!S.shown || S.shown.bg !== 'photo' || target.wall !== S.c.wall || materialApplies(target));
@@ -1917,7 +2040,7 @@
       loadBundle(target, token, function (bundle) {
         if (!bundle) { fail('load'); return; }
         loadedBundle = bundle; imageDone = true; complete();
-      });
+      }, eager);
     }
     if (needsFont) ensureFont(target.font, function (ok, reason) {
       if (!ok) { fail('font', reason); return; }
@@ -1993,7 +2116,9 @@
     stage.style.left = ((window.innerWidth - 1920 * scale) / 2) + 'px';
     stage.style.top = ((window.innerHeight - 1080 * scale) / 2) + 'px';
   }
+  // Home stays painted under an open sheet, which covers it completely, so nothing in Home counts as shown then.
   function renderedAction(el) {
+    if (!sheetView.hidden && homeEl.contains(el)) return false;
     return el.getClientRects().length > 0 && window.getComputedStyle(el).visibility !== 'hidden';
   }
   function focusedAction() {
@@ -2043,12 +2168,21 @@
     if (!k || ev.metaKey || ev.ctrlKey || ev.altKey) return;
     ev.preventDefault();
     if (k === 'ok' || k === 'back') { if (ev.repeat || heldKeys[code]) return; heldKeys[code] = true; }
+    if (!perfOn) { press(k); return; }
+    var start = perfNow(), entry = { t: 'key', at: start, k: k, from: perfView(), wait: Math.round((start - ev.timeStamp) * 10) / 10, repeat: !!ev.repeat };
     press(k);
+    entry.h = perfSince(start); entry.to = perfView();
+    perfFrames(entry, start);
   });
   document.addEventListener('keyup', function (ev) { delete heldKeys[ev.keyCode]; });
   window.addEventListener('blur', function () { heldKeys = {}; });
-  window.addEventListener('focus', function () { FrameDevice.cancelSource(); release(); refreshInputsOnReturn(); focusStage(); after(); updateClock(); });
+  window.addEventListener('focus', function () {
+    var start = perfOn ? perfNow() : 0;
+    FrameDevice.cancelSource(); release(); refreshInputsOnReturn(); focusStage(); after(); updateClock();
+    if (perfOn) perfAdd({ t: 'focus', at: start, h: perfSince(start) });
+  });
   document.addEventListener('visibilitychange', function () {
+    var start = perfOn ? perfNow() : 0;
     heldKeys = {};
     if (document.hidden) { FrameDevice.cancelSource(); pauseRotation(); clearTimeout(clockTimer); }
     else {
@@ -2056,6 +2190,7 @@
       if (S.c.bg === 'photo' && !S.pending && !S.previewBundle && (!committedBundle || S.bundleKey !== bundleKey(S.c))) setLook({}, { transient: true, startup: true });
       refreshInputsOnReturn(); after(); updateClock(); focusStage();
     }
+    if (perfOn) perfVisibility(start);
   });
   window.addEventListener('resize', fit);
 
@@ -2087,11 +2222,16 @@
   QA.look = function (patch) { setLook(patch, {}); return QA.state(); };
   QA.scene = function (name) { if (['home', 'apps', 'settings', 'appearance', 'editor'].indexOf(name) < 0) throw new Error('Unknown view'); goScene(name); return QA.state(); };
   QA.activate = function (action) { return activate(action) ? QA.state() : null; };
+  /* Saves anything still in memory, then reports whether the recorder is on. The PC tool calls this before reading the log. */
+  QA.perf = function () { perfSave(); return { on: perfOn, boot: perfBoot }; };
   QA.actions = function () { var view = isSettingsDetail(top()) ? appearanceEl : sheetEl.hidden ? homeEl : sheetEl; return Array.prototype.filter.call(view.querySelectorAll('[data-action]'), renderedAction).map(function (el) { return el.getAttribute('data-action'); }); };
 
   /* ---------- Start ---------- */
   cueL.innerHTML = icon('left'); cueR.innerHTML = icon('right');
   initialise();
+  if (perfOn) perfT.init = perfNow();
   setLook({}, { transient: true, startup: true });
+  if (perfOn) perfT.look = perfNow();
   norm(); render(); fit(); focusStage(); updateClock(); syncRotation();
+  if (perfOn) perfStart();
 })();

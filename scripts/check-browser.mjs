@@ -530,17 +530,108 @@ try {
     await current.screenshot({ path: out + 'tv-information.png' });
     await closePage(); await page({ noTvSettings: true }); await group('samsung');
     for (const [action, what] of [['samsung.sound', 'Sound control'], ['samsung.network', 'Network information'], ['samsung.system', 'TV information']]) {
-      await act(action); await current.waitForSelector('[data-action="panel.retry"]');
+      await act(action); await current.waitForSelector('[data-action="panel.retry"]:not(.is-disabled)');
       check(what + ' reports unavailable when the API is absent', (await text()).includes(what + ' is unavailable on this TV.') && !(await current.locator('[data-action="sound.volume"]').count()), await text());
       await nav('back');
       check(what + ' unavailable state stays escapable', (await state()).settingsGroup === 'samsung');
     }
-    await closePage(); await page({ audioCapability: false }); await group('samsung'); await act('samsung.sound'); await current.waitForSelector('[data-action="panel.retry"]');
+    await closePage(); await page({ audioCapability: false }); await group('samsung'); await act('samsung.sound'); await current.waitForSelector('[data-action="panel.retry"]:not(.is-disabled)');
     check('A false tv.audio capability hides the sound controls', (await text()).includes('Sound control is unavailable on this TV.') && await current.evaluate(() => !document.querySelector('[data-action="sound.volume"]')));
-    await closePage(); await page({ audioFails: true }); await group('samsung'); await act('samsung.sound'); await current.waitForSelector('[data-action="panel.retry"]');
+    await closePage(); await page({ audioFails: true }); await group('samsung'); await act('samsung.sound'); await current.waitForSelector('[data-action="panel.retry"]:not(.is-disabled)');
     check('A throwing audio API shows an error, not a crash', (await text()).includes('could not read the volume'));
-    await closePage(); await page({ mock: false }); await group('samsung'); await act('samsung.network'); await current.waitForSelector('[data-action="panel.retry"]');
+    await closePage(); await page({ mock: false }); await group('samsung'); await act('samsung.network'); await current.waitForSelector('[data-action="panel.retry"]:not(.is-disabled)');
     check('Browser preview says the TV is needed', (await text()).includes('Open CleanFrame on the TV'));
+  });
+  await run('An open sheet covers Home completely', async () => {
+    // Home stays painted under a sheet so that leaving the sheet needs no repaint. Nothing of Home may show through or above the sheet.
+    const shot = async () => { await current.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))); await current.waitForTimeout(350); return current.screenshot(); };
+    await page();
+    for (const layout of ['grid', 'dock', 'list']) {
+      await scene('home'); await look({ layout });
+      for (const sheet of ['settings', 'apps', 'editor']) {
+        await scene(sheet);
+        const painted = await shot();
+        await current.addStyleTag({ content: '#home{visibility:hidden!important}' });
+        const without = await shot();
+        await current.evaluate(() => document.head.removeChild(document.head.lastElementChild));
+        check(layout + ': Home adds no pixels to the ' + sheet + ' sheet', painted.equals(without), { layout, sheet, bytes: [painted.length, without.length] });
+        check(layout + ': Home has no rendered focus under the ' + sheet + ' sheet', (await call('where')).focusCount === 1, await call('where'));
+      }
+    }
+  });
+  await run('The first wallpaper is put in place as soon as its files load', async () => {
+    // At start nothing is on screen to protect, so the first wallpaper skips the separate decode that a change of wallpaper keeps.
+    await page({}, async p => { await p.addInitScript(() => {
+      const decode = HTMLImageElement.prototype.decode; window.__decodes = 0;
+      HTMLImageElement.prototype.decode = function () { window.__decodes++; return decode.call(this); };
+    }); });
+    const photo = () => current.evaluate(() => { const im = document.getElementById('photo'); return { decodes: window.__decodes, mode: im.decoding, shown: im.naturalWidth > 0 }; });
+    const first = await photo();
+    check('The first wallpaper waits for no separate decode and is decoded with its frame', first.decodes === 0 && first.mode === 'sync' && first.shown, first);
+    await look({ wall: walls[1].id });
+    const next = await photo();
+    check('A change of wallpaper still decodes before it swaps', next.decodes >= 7 && next.mode !== 'sync' && next.shown, next);
+  });
+  await run('The interface font is asked for from the page head', async () => {
+    // Asked for late, the font arrives after the first frame and all text is laid out and painted twice.
+    await page();
+    const font = await current.evaluate(() => {
+      const asked = performance.getEntriesByType('resource').filter(e => /manrope[^/]*\.woff2/.test(e.name));
+      return { requests: asked.length, at: asked.length ? asked[0].startTime : null, scriptsBegin: window.__cfS };
+    });
+    check('The font is requested once, before the scripts begin', font.requests === 1 && font.at < font.scriptsBegin, font);
+  });
+  await run('TV pages draw before they read the TV', async () => {
+    const text = () => current.locator('#stage').innerText();
+    const count = () => current.evaluate(() => {
+      const net = webapis.network, audio = tizen.tvaudiocontrol, readNet = net.getActiveConnectionType, readVolume = audio.getVolume;
+      window.__reads = { network: 0, sound: 0 };
+      net.getActiveConnectionType = function () { __reads.network++; return readNet.call(net); };
+      audio.getVolume = function () { __reads.sound++; return readVolume.call(audio); };
+    });
+    // Everything inside one evaluate runs in the task that handles the key, so it shows the page as the first frame will draw it.
+    const openNow = (action, then) => current.evaluate(([a, keys]) => {
+      const opened = ShoreQA.activate(a), first = { group: opened && opened.settingsGroup, text: document.getElementById('stage').innerText, reads: Object.assign({}, window.__reads), focus: opened && opened.focusAction };
+      if (keys) ShoreQA.nav(keys);
+      return first;
+    }, [action, then || null]);
+    await page(); await group('samsung'); await count();
+    let first = await openNow('samsung.network');
+    check('Network opens at once, before the TV is asked', first.group === 'network' && first.text.includes('Reading from the TV') && first.reads.network === 0, first);
+    await current.waitForSelector('.section-network .is-info');
+    check('Network then reads the TV once and shows its lines', await current.evaluate(() => __reads.network) === 1 && (await text()).includes('192.168.1.20') && !(await text()).includes('Reading from the TV'));
+    await nav('back'); first = await openNow('samsung.network');
+    check('A second visit shows the last values at once and reads again', first.text.includes('192.168.1.20') && !first.text.includes('Reading from the TV') && first.reads.network === 1, first);
+    await current.waitForFunction(() => __reads.network === 2);
+    await nav('back'); first = await openNow('samsung.network', ['back']);
+    await current.evaluate(() => new Promise(r => setTimeout(r, 400)));
+    check('Leaving before the read starts cancels it', await current.evaluate(() => __reads.network) === 2 && (await state()).settingsGroup === 'samsung' && (await state()).focusAction === 'samsung.network', await current.evaluate(() => __reads));
+    first = await openNow('samsung.sound');
+    check('Sound opens at once on its first visit', first.group === 'sound' && first.text.includes('Reading from the TV') && first.reads.sound === 0, first);
+    await current.waitForSelector('[data-action="sound.volume"]');
+    check('Focus moves to the volume when the values arrive', (await state()).focusAction === 'sound.volume' && (await call('where')).focusCount === 1, (await state()).focusAction);
+    await nav('down');
+    check('Focus then moves normally', (await state()).focusAction === 'sound.mute');
+    await nav('back'); await current.evaluate(() => { __tv.audio.volume = 60; });
+    first = await openNow('samsung.sound');
+    check('A later visit shows the remembered volume and the remembered focus at once', /Volume\s*40/.test(first.text) && first.focus === 'sound.mute', first);
+    await current.waitForFunction(() => /60/.test(document.querySelector('.setting-level').textContent));
+    check('The remembered volume is replaced by the TV\'s real volume', (await state()).focusAction === 'sound.mute');
+    await nav('up', 'back'); await current.evaluate(() => { __tv.audio.volume = 20; });
+    first = await openNow('samsung.sound', ['right']);
+    check('A key pressed before the delayed read acts on the TV\'s real volume', /Volume\s*60/.test(first.text) && await current.evaluate(() => __tv.audio.volume) === 25 && await current.evaluate(() => /25/.test(document.querySelector('.setting-level').textContent)), [first.text.match(/Volume\s*\d+/), await current.evaluate(() => __tv.audio.volume)]);
+    await closePage(); await page({ audioFails: true }); await group('samsung');
+    first = await openNow('samsung.sound');
+    check('A failing read still opens the page first', first.group === 'sound' && first.text.includes('Reading from the TV') && first.focus === 'settings.back', first);
+    await current.waitForSelector('[data-action="panel.retry"]:not(.is-disabled)');
+    check('A failed read puts focus on Try again, as an immediate read did', (await state()).focusAction === 'panel.retry' && (await text()).includes('could not read the volume'), (await state()).focusAction);
+    await nav('ok'); await current.waitForSelector('[data-action="panel.retry"]:not(.is-disabled)');
+    check('Trying again keeps focus on Try again', (await state()).focusAction === 'panel.retry');
+    await closePage(); await page({ initiallyHidden: true, pauseHiddenFrames: true, waitReady: false, settleNetwork: false });
+    await current.waitForFunction(() => window.ShoreQA && typeof ShoreQA.scene === 'function');
+    await call('scene', 'settings'); await act('settings.group.samsung'); await act('samsung.system');
+    await current.waitForSelector('.section-system .is-info');
+    check('A hidden page, which gets no frames, still reads the TV', (await text()).includes('QA50LS03T'));
   });
   await run('Real catalogue and native launch boundary', async () => {
     await page(); await library();
@@ -1276,6 +1367,59 @@ try {
     check('Browser launch honestly requires TV', /TV/.test(await current.locator('#stage').innerText()));
     await nav('back'); await library();
     check('Browser All Apps has no installed fixtures', /TV/.test(await current.locator('#stage').innerText()) && !(await current.locator('[data-action^="apps.open."]').count()));
+  });
+  await run('Timing recorder is inert when off and records when on', async () => {
+    const LOG = 'cleanframe.perf.log.v1', realKeys = ['ArrowDown', 'ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft'];
+    const turnOn = async p => { await p.addInitScript(() => { if (!sessionStorage.getItem('__perfSeeded')) { localStorage.setItem('cleanframe.perf', '1'); sessionStorage.setItem('__perfSeeded', '1'); } }); };
+    const actions = async () => {
+      for (const key of realKeys) { await current.keyboard.press(key); await current.waitForTimeout(40); }
+      await scene('home'); await group('samsung'); await act('samsung.network'); await current.waitForSelector('.section-network .is-info');
+      await nav('back'); await scene('home'); await act('home.app.netflix');
+      await current.waitForFunction(() => __tv.calls.some(c => c.method === 'launch')); await current.waitForTimeout(300);
+      await current.evaluate(() => { __setHidden(true); __setHidden(false); });
+      await current.waitForTimeout(300);
+    };
+    const keysOf = () => current.evaluate(() => Object.keys(localStorage).sort());
+    const readLog = () => current.evaluate(key => { const raw = localStorage.getItem(key); return raw === null ? null : JSON.parse(raw); }, LOG);
+    const num = v => typeof v === 'number' && Number.isFinite(v);
+
+    await page(); await actions();
+    const offPerf = await call('perf'), offKeys = await keysOf(), offSaved = await current.evaluate(() => localStorage.getItem('cleanframe.home.v1'));
+    check('Recorder off by default', offPerf.on === false, offPerf);
+    check('Recorder off writes no log', await current.evaluate(key => localStorage.getItem(key), LOG) === null);
+    check('Recorder off adds no storage keys', same(offKeys, ['cleanframe.home.v1']) , offKeys);
+    await closePage();
+
+    await page({}, turnOn); await actions();
+    const onPerf = await call('perf'), onKeys = await keysOf(), onSaved = await current.evaluate(() => localStorage.getItem('cleanframe.home.v1'));
+    const log = await readLog();
+    check('Recorder on when seeded', onPerf.on === true, onPerf);
+    check('Saved log is an array of at most 600 entries', Array.isArray(log) && log.length > 0 && log.length <= 600, log && log.length);
+    check('Log holds exactly one boot id', new Set(log.map(e => e.b)).size === 1 && log[0].b === onPerf.boot, [...new Set(log.map(e => e.b))]);
+    const boot = log.find(e => e.t === 'boot'), frame = log.find(e => e.t === 'boot-frame');
+    check('Boot entry has numeric at, main, init and look', !!boot && ['at', 'main', 'init', 'look'].every(k => num(boot[k])), boot);
+    check('Boot-frame entry has f1 <= f2', !!frame && num(frame.f1) && num(frame.f2) && frame.f1 <= frame.f2, frame);
+    const keyEntries = log.filter(e => e.t === 'key');
+    check('Every real key press has a key entry', keyEntries.length >= realKeys.length, keyEntries.length);
+    check('Key entries carry numeric h, f1, f2, wait and string from, to', keyEntries.every(e => ['h', 'f1', 'f2', 'wait'].every(k => num(e[k])) && typeof e.from === 'string' && typeof e.to === 'string'), keyEntries.find(e => !(['h', 'f1', 'f2', 'wait'].every(k => num(e[k])) && typeof e.from === 'string' && typeof e.to === 'string')));
+    const iLaunch = log.findIndex(e => e.t === 'launch'), iDone = log.findIndex(e => e.t === 'launch-done');
+    check('Launch entry has numeric pre and api and launch-done follows', iLaunch >= 0 && num(log[iLaunch].pre) && num(log[iLaunch].api) && iDone > iLaunch, { iLaunch, iDone });
+    check('Panel entry matches the page opened', log.some(e => e.t === 'panel' && e.group === 'network'), log.filter(e => e.t === 'panel'));
+    const iHide = log.findIndex(e => e.t === 'hide'), iShow = log.findIndex(e => e.t === 'show');
+    check('Hide entry is followed by a show entry', iHide >= 0 && iShow > iHide, { iHide, iShow });
+    check('Saved preferences are identical with the recorder on', onSaved === offSaved, { off: offSaved, on: onSaved });
+    check('Recorder adds only its own storage keys', same(onKeys.filter(k => !k.startsWith('cleanframe.perf')), offKeys), onKeys);
+    await closePage();
+
+    const synthetic = Array.from({ length: 500 }, (_, i) => ({ t: 'key', at: i, b: 'old', w: i, k: 'down', from: 'home', to: 'home', wait: 0, h: 1, f1: 1, f2: 2 }))
+      .concat(Array.from({ length: 100 }, (_, i) => ({ t: 'boot', at: i, b: 'old' + i, w: i })));
+    await page({}, async p => { await turnOn(p); await p.addInitScript(([key, value]) => { if (!sessionStorage.getItem('__logSeeded')) { localStorage.setItem(key, value); sessionStorage.setItem('__logSeeded', '1'); } }, [LOG, JSON.stringify(synthetic)]); });
+    for (const key of ['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft']) { await current.keyboard.press(key); await current.waitForTimeout(40); }
+    await current.waitForTimeout(300);
+    const perf = await call('perf'), capped = await readLog();
+    check('Capped log stays at 600 entries or fewer', perf.on === true && Array.isArray(capped) && capped.length <= 600, capped && capped.length);
+    check('Capped log keeps all 100 boot entries from the older log', capped.filter(e => /^old\d+$/.test(e.b) && e.t === 'boot').length === 100, capped.filter(e => e.t === 'boot').length);
+    check('Capped log still holds the new boot', capped.some(e => e.b === perf.boot && e.t === 'boot'), perf);
   });
   section = 'Run integrity';
   report.sourceAfter = hashes();

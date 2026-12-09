@@ -5,12 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CleanFrame</title>
 <link rel="stylesheet" href="assets/fonts.css">
+<!-- The interface font is asked for here, as soon as its rule is known. Without this the request only went out when the
+     first screen was built, the file arrived after the first frame, and all text was laid out and painted a second time. -->
+<script>if (document.fonts && document.fonts.load) document.fonts.load('500 28px Manrope').then(null, function () {});</script>
 <link rel="stylesheet" href="assets/typefaces.css">
 <link rel="stylesheet" href="assets/private-fonts.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-      <main class="stage" id="stage" tabindex="0" aria-label="TV stage, 1920 by 1080. Click it, then use the arrow keys, Enter for OK and Escape for Back.">
+      <main class="stage is-bare" id="stage" tabindex="0" aria-label="TV stage, 1920 by 1080. Click it, then use the arrow keys, Enter for OK and Escape for Back.">
         <div class="scene" id="scene">
         <div class="bg" id="bg" aria-hidden="true">
           <img class="photo" id="photo" alt="">
@@ -88,7 +91,7 @@
         </div>
         <div class="focus-status" id="focusStatus" aria-live="polite"></div>
       </main>
-<script src="$WEBAPIS/webapis/webapis.js"></script>
+<script>window.__cfS = window.performance && performance.now ? performance.now() : 0;</script>
 <script src="device.js"></script>
 <script src="assets/icons/metrics.js"></script>
 <script src="assets/wallpapers/catalog.js"></script>

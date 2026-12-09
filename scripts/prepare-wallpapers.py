@@ -39,12 +39,20 @@ def file_hash(path):
 
 def prepare_legacy(path, id):
     # Keep the reviewed nine-photo recipe unchanged, including aspect ratio.
+    if shutil.which('jpegtran') is None:
+        raise SystemExit('jpegtran (from libjpeg-turbo) is needed to save the background as a baseline JPEG.')
     for tag, width, quality in [('', 1920, 87), ('-thumb', 512, 80)]:
         subprocess.run([
             'sips', '-Z', str(width), '-s', 'format', 'jpeg',
             '-s', 'formatOptions', str(quality), str(path),
             '--out', str(OUTPUT / (id + tag + '.jpg')),
         ], check=True, capture_output=True)
+    # sips writes a progressive JPEG, which a Samsung TV on Tizen 6.5 takes about three times as long to decode as a
+    # baseline one. jpegtran rewrites the file as baseline without decoding it, so every pixel stays the same.
+    background = OUTPUT / (id + '.jpg')
+    background.write_bytes(subprocess.run(
+        ['jpegtran', '-copy', 'all', '-optimize', str(background)],
+        check=True, capture_output=True).stdout)
 
 
 def prepare_cover(path, id, Image, ImageOps):

@@ -105,7 +105,65 @@ per new Samsung TV.
    > own install scripts. Clear it (`unset NoDefaultCurrentDirectoryInExePath`) before
    > running `package-manager-cli` or the SDK installer.
 
+   `node scripts/tv-perf.mjs install` runs the same three steps on Windows, macOS and
+   Linux from `.local/signing.json` and `.local/device.json`. It passes absolute paths
+   to the `tizen` tool, which resolves relative paths inside its own folder and then
+   reports that the package does not exist.
+
 6. **Optional: Home button opens CleanFrame.** See the next section.
+
+## Measuring speed on each TV
+
+Every speed change in CleanFrame lives in the shared interface code (`app/main.js`,
+`app/style.css`, `app/index.html`) or behind the device adapter `window.FrameDevice`
+in `app/device.js`, so every TV that runs the app inherits it. The numbers do not
+carry over. They were measured on one model (QN75Q60BAFXZA, Tizen 6.5), and an older
+or newer TV has a different processor and engine version, so measure each model once
+before trusting them there.
+
+1. Point `.local/device.json` at the TV and install the build (step 5 above).
+2. Turn the recorder on with `node scripts/tv-perf.mjs flag on`. It stays on across
+   restarts until `flag off`.
+3. Save the saved preferences with `node scripts/tv-perf.mjs backup`.
+4. Run `node scripts/tv-perf.mjs suite <label>`. It takes several minutes, restarts
+   the launcher repeatedly, opens YouTube ten times to measure the return to Home and
+   walks every layout with scripted key presses, so announce it first. The result is
+   saved as `.local/perf/suite-<label>-<time>.json`.
+5. Compare two saved results with `node scripts/tv-perf.mjs compare <before> <after>`.
+
+[The speed section of the testing guide](testing.md#speed-on-the-tv) explains how the
+numbers are taken, why two builds must be measured in alternation and what the
+engine on these TVs rewards.
+
+For orientation, these are the medians from the QN75Q60BAFXZA on 9 December 2026.
+Both builds were measured in the same session with the same tool, the original build
+straight after the final one, because the TV's speed drifts from hour to hour.
+
+| Moment | Original build | Final build | Change |
+|---|---|---|---|
+| Home press that restarts the launcher: first frame | 767 ms | 491 ms | 1.6 times faster |
+| Home press that restarts the launcher: answers the remote | 1,774 ms | 1,106 ms | 1.6 times faster |
+| Home press that restarts the launcher: photo on screen | 2,630 ms | 1,137 ms | 2.3 times faster |
+| Home press that resumes the launcher: frame drawn | 44 ms | 40 ms | unchanged |
+| Arrow press in Grid, 30 apps | 67 ms | 47 ms | 1.4 times faster |
+| Arrow press in Dock, 30 apps | 81 ms | 50 ms | 1.6 times faster |
+| Arrow press in List, 30 apps | 333 ms | 50 ms | 6.6 times faster |
+| Arrow press in the Home controls row | 105 ms | 39 ms | 2.7 times faster |
+| OK on an app until the launch request is sent | 0.7 ms | 0.8 ms | unchanged, already at the floor |
+| Open Settings | 187 ms | 99 ms | 1.9 times faster |
+| Enter a Settings group | 721 ms | 349 ms | 2.1 times faster |
+| Leave Settings for Home | 912 ms | 51 ms | 18 times faster |
+| Open the Network page | 130 ms | 39 ms | 3.3 times faster |
+
+Times for key presses run from the key to the frame that shows its result, taken
+from engine traces. The Home controls row was measured separately, on one build with
+its change switched off and on.
+
+The tool reaches the page through Samsung's web inspector, which a TV in Developer
+Mode opens for an app started with `sdb shell 0 debug <app id>`. A TV on another
+platform needs its own way to reach the page's inspector before the same tool can
+drive it. The recorder inside the app and the format of its log do not depend on the
+platform. Nothing here has been tried on a non-Samsung TV.
 
 ## Native Home (per TV, optional, higher risk)
 

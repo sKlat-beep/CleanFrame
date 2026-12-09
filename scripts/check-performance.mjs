@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { openPreview, root } from './browser.mjs';
 
+const STARTUP_BUDGET = 2500; // Slowest startupMs in three runs was 1085 ms (945, 1005, 1085); twice that, rounded up to the next 500 ms.
 const output = root + '.local/qa/performance/';
 mkdirSync(output, { recursive: true });
 const sourceFiles = ['app/main.js', 'app/device.js', 'app/index.html', 'app/style.css', 'app/assets/wallpapers/catalog.js', 'app/assets/adaptive-ink.js'];
@@ -12,10 +13,13 @@ function hashes() {
     catch { return [file, null]; }
   }));
 }
+// CLEANFRAME_PERF_RECORDER=1 runs the whole check with the app's timing recorder switched on, to measure its overhead.
+const recorder = process.env.CLEANFRAME_PERF_RECORDER === '1';
 const report = {
+  recorder, recorderMode: recorder ? 'on' : 'off',
   scope: 'Production /home/ in local Playwright Chromium, 1920×1080, CPU throttled 4×. Mocked public app inventory only. No TV contact or TV timing claim.',
   sourceBefore: hashes(), checks: [], warnings: [], failures: [], scenarios: [], errors: [],
-  budgets: { keyP95Ms: 50, keyMaximumMs: 120, frameMaximumMs: 250, appearanceMaximumMs: 4000 },
+  budgets: { keyP95Ms: 50, keyMaximumMs: 120, frameMaximumMs: 250, appearanceMaximumMs: 4000, launchIssueMaximumMs: 50, startupMaximumMs: STARTUP_BUDGET },
   notes: [
     'A 4× Chromium slowdown is a reproducible regression screen, not an emulation of the Samsung processor, GPU, decoder, memory limit or browser engine.',
     'Key work measures the complete production navigation handler, including render calls. Frame gaps include paint/compositing scheduling.',
@@ -70,6 +74,47 @@ async function sample(name, keys, rounds = 4) {
   if (value.keyP95Ms > 16.7 || value.frameP95Ms > 33.5) report.warnings.push({ name, reason: 'Work exceeded one 60Hz frame or recurring frame gaps exceeded two frames.', keyP95Ms: value.keyP95Ms, frameP95Ms: value.frameP95Ms });
   console.log(name + ': key p95 ' + value.keyP95Ms.toFixed(1) + 'ms, max ' + value.keyMaximumMs.toFixed(1) + 'ms; frame max ' + value.frameMaximumMs.toFixed(1) + 'ms');
 }
+const median = list => percentile(list, .5);
+const goHome = async patch => { await scene('home'); if (patch) await look(patch); };
+// Presses OK on a focused app tile the way the remote does and times it until the mocked tizen.application.launch is called.
+async function launchSample(name, runs) {
+  const times = [];
+  for (let i = 0; i < runs; i++) {
+    await goHome();
+    if (i % 3) await call('nav', Array(i % 3).fill('right'));
+    const where = await call('where');
+    check(name + ' run ' + (i + 1) + ': an app tile is focused', /^home\.app\./.test(where.focusAction || ''), where);
+    const ms = await page.evaluate(async () => {
+      window.__launchAt = 0;
+      const start = performance.now(); ShoreQA.nav('ok');
+      const stamp = window.__launchAt;
+      return stamp ? stamp - start : -1;
+    });
+    times.push(ms);
+    await page.waitForTimeout(350);
+  }
+  const value = { name, runs: times.length, launchMs: times, medianMs: median(times), maximumMs: Math.max(...times) };
+  report.launchSelection = value;
+  check(name + ': launch call issued every run', times.every(t => t >= 0), times);
+  check(name + ': launch issued within budget', value.maximumMs < report.budgets.launchIssueMaximumMs, { median: value.medianMs, max: value.maximumMs });
+  console.log(name + ': median ' + value.medianMs.toFixed(1) + 'ms, max ' + value.maximumMs.toFixed(1) + 'ms over ' + times.length + ' runs');
+}
+// Times the work to open a Samsung page, then Down and Up on it.
+async function panelSample(group, action, keys) {
+  const name = 'TV settings ' + group;
+  const ms = await page.evaluate(action => { const start = performance.now(); const r = ShoreQA.activate(action); return r ? performance.now() - start : -1; }, action);
+  const valuesMs = await page.evaluate(() => new Promise(done => {
+    const start = performance.now(), shown = () => document.querySelector('#appearance .is-info, #appearance [data-action="sound.volume"]');
+    (function poll() { if (shown()) done(performance.now() - start); else if (performance.now() - start > 3000) done(-1); else setTimeout(poll, 10); }());
+  }));
+  await page.waitForTimeout(150);
+  (report.panelOpens = report.panelOpens || []).push({ name, openMs: ms, valuesAfterMs: valuesMs });
+  check(name + ': page opened with one focus', ms >= 0 && (await call('where')).focusCount <= 1, { ms, where: await call('where') });
+  check(name + ': open within key budget while the TV read blocks for 150 ms', ms < report.budgets.keyMaximumMs, { openMs: ms });
+  check(name + ': values arrive after the page is drawn', valuesMs >= 0, { valuesAfterMs: valuesMs });
+  await sample(name + ' navigation', keys);
+  await call('nav', 'back'); await page.waitForTimeout(150);
+}
 async function memory() {
   await cdp.send('HeapProfiler.collectGarbage');
   const m = await metrics(), dom = await cdp.send('Memory.getDOMCounters');
@@ -83,7 +128,8 @@ try {
   page.on('pageerror', error => report.errors.push(error.message));
   page.on('response', response => { if (response.status() >= 400 && !response.url().includes('webapis.js')) report.errors.push(response.status() + ' ' + response.url()); });
   page.on('requestfailed', request => { if (!page.__closing && request.failure()?.errorText !== 'net::ERR_ABORTED') report.errors.push(request.failure()?.errorText + ' ' + request.url()); });
-  await page.addInitScript(() => {
+  await page.addInitScript(withRecorder => {
+    if (withRecorder) localStorage.setItem('cleanframe.perf', '1');
     const primary = [
       ['IkWsFHtOY9.Stremio', 'Stremio'], ['org.tizen.netflix-app', 'Netflix'], ['MCmYXNxgcu.DisneyPlus', 'Disney+'],
       ['9Ur5IzDKqV.TizenYouTube', 'YouTube'], ['com.samsung.tv.aria-video', 'Apple TV'], ['org.tizen.primevideo', 'Prime Video'],
@@ -91,12 +137,33 @@ try {
     ];
     const catalogue = primary.map(([id, name]) => ({ id, name, show: true, iconPath: '' }));
     for (let i = 0; i < 14; i++) catalogue.push({ id: 'Qa12345678.Stream' + i, name: 'Streaming app ' + String(i + 1).padStart(2, '0'), show: true, iconPath: '' });
+    window.__launchAt = 0;
     window.tizen = { application: {
       getAppsInfo(ok) { setTimeout(() => ok(catalogue), 0); },
-      launch(id, ok) { setTimeout(ok, 0); }
-    } };
+      launch(id, ok) { window.__launchAt = performance.now(); setTimeout(ok, 0); }
+    }, systeminfo: { getCapability: key => { if (key !== 'http://tizen.org/feature/tv.audio') throw Error('unexpected capability ' + key); return true; } } };
+    // Minimum copy of the TV audio, network and product-info mocks in check-browser.mjs, for the Sound, Network and TV information pages.
+    // Each first read blocks for 150 ms, as a blocking call into the TV does, so a page that reads before it draws misses the key budget.
+    const blockLikeTheTv = () => { const until = performance.now() + 150; while (performance.now() < until) { /* busy */ } };
+    const audio = { volume: 40, muted: false };
+    tizen.tvaudiocontrol = {
+      getVolume() { blockLikeTheTv(); return audio.volume; }, setVolume(v) { audio.volume = v; }, isMute() { return audio.muted; }, setMute(m) { audio.muted = m; },
+      getOutputMode() { return 'DOLBY'; }, setVolumeChangeListener() {}, unsetVolumeChangeListener() {}
+    };
+    window.webapis = {
+      network: {
+        getActiveConnectionType() { blockLikeTheTv(); return 1; }, getIp() { return '192.168.1.20'; }, getMac() { return 'AA:BB:CC:00:11:22'; },
+        getDns() { return '192.168.1.1'; }, getGateway() { return '192.168.1.1'; }, getTVName() { return 'Living room Frame'; },
+        getWiFiSsid() { return 'HomeNet'; }, getWiFiSignalStrengthLevel() { return 4; }
+      },
+      productinfo: {
+        getModel() { blockLikeTheTv(); return 'QA50LS03T'; }, getRealModel() { return 'QE50LS03TAUXXU'; }, getFirmware() { return 'T-TKP7AKUC-1234'; },
+        isUdPanelSupported() { return true; }, is8KPanelSupported() { return false; }, isOledPanelSupported() { return false; }, getDuid() { return 'PRIVATE-DUID-0001'; }
+      },
+      avinfo: { isHdrTvSupport() { return true; } }
+    };
     localStorage.setItem('cleanframe.home.v1', JSON.stringify({ dock: ['stremio', 'netflix', 'disneyplus', 'youtube', 'appletv', 'primevideo', 'abciview', 'sbs', 'applemusic'].concat(Array.from({ length: 21 }, (_, i) => 'ZzQq' + String(i).padStart(2, '0') + 'abcd.App' + i)), wallpaper: 'misty', mode: 'fixed', theme: 'shore', lastApp: 'netflix', version: 3, watched: ['netflix', 'youtube', 'primevideo', 'applemusic'] }));
-  });
+  }, recorder);
   cdp = await page.context().newCDPSession(page);
   await cdp.send('Performance.enable');
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
@@ -105,6 +172,7 @@ try {
   const start = Date.now();
   await page.goto(preview.baseURL + '/home/'); await ready(); await page.waitForLoadState('networkidle');
   report.startupMs = Date.now() - start;
+  check('Startup within budget', report.startupMs < report.budgets.startupMaximumMs, { startupMs: report.startupMs, budget: report.budgets.startupMaximumMs });
   const startupResources = await page.evaluate(() => performance.getEntriesByType('resource').map(r => r.name));
   check('No wallpaper gallery thumbnail fetch at startup', !startupResources.some(u => /-thumb\./.test(u)));
   await look({ bg: 'photo', layout: 'list', apps: 'both', controls: 'icons', focus: 'glass', material: 'soft', font: 'manrope' });
@@ -135,6 +203,22 @@ try {
   await sample('Newsreader List navigation', ['down', 'down', 'down', 'up', 'up', 'up']);
   await call('nav', 'right');
   await sample('Newsreader Home controls', ['up', 'up', 'down', 'down']);
+
+  await goHome({ layout: 'grid' });
+  await launchSample('App selection until launch is issued', 12);
+  await goHome({ layout: 'grid' });
+  await sample('Grid row scrolling', Array(5).fill('down').concat(Array(4).fill('up')), 4);
+  await goHome();
+  for (let i = 0; i < 4 && (await call('where')).zone !== 'recent'; i++) await call('nav', 'up');
+  check('Recently watched row is focused', (await call('where')).zone === 'recent', await call('where'));
+  await sample('Recently watched row', ['right', 'right', 'right', 'left', 'left', 'left'], 5);
+  await goHome();
+  await scene('settings');
+  await call('activate', 'settings.group.samsung'); await page.waitForTimeout(200);
+  await panelSample('Sound', 'samsung.sound', ['down', 'up', 'down', 'up']);
+  await panelSample('Network', 'samsung.network', ['down', 'up', 'down', 'up']);
+  await panelSample('TV information', 'samsung.system', ['down', 'up', 'down', 'up']);
+  await goHome();
 
   const walls = await page.evaluate(() => CleanFrameWallpapers.map(w => w.id));
   const loadTimes = [];
