@@ -47,7 +47,7 @@ def prepare_legacy(path, id):
             '-s', 'formatOptions', str(quality), str(path),
             '--out', str(OUTPUT / (id + tag + '.jpg')),
         ], check=True, capture_output=True)
-    # sips writes a progressive JPEG, which the reference TV takes about three times as long to decode as a
+    # sips writes a progressive JPEG, which a Samsung TV on Tizen 6.5 takes about three times as long to decode as a
     # baseline one. jpegtran rewrites the file as baseline without decoding it, so every pixel stays the same.
     background = OUTPUT / (id + '.jpg')
     background.write_bytes(subprocess.run(

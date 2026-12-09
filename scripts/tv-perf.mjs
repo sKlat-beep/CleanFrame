@@ -585,7 +585,7 @@ function suiteRows(result) {
    launch that reads the log) are not part of the series. */
 const START_FIELDS = ['scripts', 'main', 'built', 'frame', 'free', 'photo', 'blocked'];
 function startSeries(entries, variants, runs) {
-  const boots = entries.filter((entry) => entry.t === 'boot'), measured = boots.slice(1, -1).slice(-runs);
+  const boots = entries.filter((entry) => entry.t === 'boot'), measured = boots.slice(1, 1 + runs); // The first start after the log was emptied is the TV's own restart; the series follows it.
   const rows = measured.map((boot) => {
     const frame = entries.find((entry) => entry.t === 'boot-frame' && entry.b === boot.b), look = entries.find((entry) => entry.t === 'look' && entry.b === boot.b && entry.photo);
     const long = entries.filter((entry) => entry.t === 'long' && entry.b === boot.b && entry.at < 6000), startedAt = boot.w - boot.at;
@@ -665,12 +665,13 @@ const commands = {
   async starts(...parts) {
     const option = (name, fallback) => (parts.find((part) => part.startsWith(`--${name}=`)) || `--${name}=${fallback}`).split('=').slice(1).join('=');
     const runs = Number(option('runs', 12)), gap = Number(option('gap', 12000)), behind = option('behind', '');
-    connectDevice(); launchApp(); await sleep(3000);
-    await attach();
-    await withPage((page) => page.evaluate(`localStorage.removeItem(${JSON.stringify(LOG)}); localStorage.removeItem(${JSON.stringify(VARIANTS)})`));
+    /* With --read nothing is restarted: the series already in the TV's log is read back again, for when the readback failed. */
+    const readOnly = parts.includes('--read');
+    if (!readOnly) { connectDevice(); launchApp(); await sleep(3000); await attach(); }
+    if (!readOnly) await withPage((page) => page.evaluate(`localStorage.removeItem(${JSON.stringify(LOG)}); localStorage.removeItem(${JSON.stringify(VARIANTS)})`));
     /* Stopping the launcher while it is in front makes the TV restart it by itself in a normal, non-inspector process. */
-    stopApp(); await sleep(gap);
-    for (let i = 0; i < runs; i++) {
+    if (!readOnly) { stopApp(); await sleep(gap); }
+    for (let i = 0; i < (readOnly ? 0 : runs); i++) {
       if (behind) {
         sdb(['-s', SERIAL, 'shell', '0', 'execute', behind], 30000); await sleep(8000);
         stopApp(); await sleep(2500); launchApp(); await sleep(gap);

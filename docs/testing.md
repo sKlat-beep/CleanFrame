@@ -31,6 +31,65 @@ For manual review, use `npm run dev` and open `/home/`. Use the arrow keys, Ente
 
 `CLEANFRAME_PUBLIC_FONTS=1 npm run check:performance` runs the existing 4× CPU-throttled Chromium regression screen. Compare navigation work, frame stalls, retained DOM/heap and live-filter checks before and after rendering changes. This is not a physical-TV benchmark.
 
+## Speed on the TV
+
+The desktop guard above protects against regressions, but it cannot say how fast a TV is. The TV these numbers were taken on (a Samsung QN75Q60BAFXZA, Tizen 6.5) paints in software on two worker threads and decodes images far more slowly than a desktop, so a change that looks free in Chromium can cost 100 ms on the TV, and a change that looks expensive can cost nothing. Every speed claim must be measured on the TV, and a browser number must never be presented as a TV result.
+
+`scripts/tv-perf.mjs` is the measuring tool. It reads the TV's address and the signing profile from `.local/device.json` and `.local/signing.json`, and it writes its results under `.local/perf/`, so nothing private reaches a commit. Announce every install and relaunch before running it, because each one interrupts whoever is watching the TV.
+
+### How the numbers are taken
+
+The app contains a recorder that is off in normal use. `node scripts/tv-perf.mjs flag on` sets the storage flag `cleanframe.perf` on the TV. From then on each start, key press, app launch and Settings page is timed and kept in a small capped log in the TV's storage. `flag off` turns the recorder off again. With the flag off the recorder costs one property check per key press.
+
+The tool reads that log back through Samsung's web inspector. `attach` stops the launcher and starts it again in debug mode back to back, because a debug launch hangs when the launcher is already running. It then talks to the page with the Chrome DevTools Protocol (the interface Chrome's developer tools use to control a page) on the TV's own address. If that connection fails it falls back to an SDB port forward. `stop` followed by `launch` returns the launcher to a normal process.
+
+Two facts about this engine (Chromium 85 on Tizen 6.5) decide which numbers can be trusted:
+
+- The browser's own paint and event timing entries are unreliable on the TV. Only an engine trace shows when a frame was drawn. `scenario <name> --trace` and `trace <what>` record one and print the time from each key press to the frame that shows its result.
+- A start under the inspector is not a normal start. Start-up numbers come from `starts`, which restarts the launcher in a normal process and reads the recorder's log afterwards.
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `install` | Builds the package from `app/`, signs it with the profile in `.local/signing.json` and installs it on the TV. It passes absolute paths to Samsung's `tizen` tool, which otherwise resolves relative paths inside its own folder. |
+| `backup`, `restore` | Copies the saved preferences from the TV to `.local/perf/`, and writes them back and verifies them. Scripted scenarios change preferences, so every scenario restores them itself. |
+| `starts --runs=32` | Restarts the launcher in a normal process that many times and prints one line per start: when the scripts began, when the first frame was drawn, when the photo was in place and how long the main thread was blocked. |
+| `scenario <name> --trace` | Runs a scripted walk with the arrow keys (`grid-real`, `grid-30`, `dock-30`, `list-30`, their `-held` forms, `settings`, `settings-twice`, `launch`) and prints key press to frame drawn for each kind of move. |
+| `trace grid --keys=up,right,right` | Records an engine trace during any key sequence. With `--invalidations` the trace also holds the engine's list of layers and the rectangles it repainted, with a reason for each. That list is the fastest way to learn what a slow key press repaints. |
+| `suite <label>`, `compare <a> <b>` | Runs the whole measurement the same way every time and saves it under a label, then prints two saved runs side by side with the ratio between them. |
+| `analyse <files>` | Reads saved traces again without the TV. |
+
+### Comparing two builds fairly
+
+The TV's speed drifts within a session. The same build started its main script at 689 ms in one run and at 1,299 ms an hour later. Two blocks measured at different times therefore cannot be compared. Alternate the two variants instead, so the drift falls on both:
+
+- For a change that a style rule can undo, install the new build, write the rules that restore the old behaviour into a file, and run `scenario <name> --trace` four times in the order new, old, old, new. Pass `--css=<file>` on the old runs.
+- For a change in script behaviour, build a test package in which a `window` switch selects the old behaviour, and set the switch per run with `--js=<file>`.
+- For a change to start-up, build a test package whose page head picks a variant on each start in the order A B B A (or A B C D D C B A for two changes at once) and appends `{ v: <letter>, w: <clock time at which the page began> }` to the storage key `cleanframe.perf.ab.v1`. `starts` then prints the variant beside each start and a summary per variant. Compare the times counted from the start of the main script as well as from the start of the page, because the time the TV takes to deliver the script files varies the most.
+
+A test package is a scratch copy of the repo under `.local/` (`app/`, `scripts/`, `package.json` and the `.local/` settings) with the switch added, installed with `node .local/<copy>/scripts/tv-perf.mjs install`. The committed code never contains a switch. Install the committed build again when the measurement is finished.
+
+Keep a change only if the alternating runs show its gain. A trace can make a change look certain and still be wrong, and the mechanism matters as much as the idea. Asking for the interface font early with a preload link showed no gain over 31 alternating starts. Asking for it with `document.fonts.load`, the request the app makes anyway, brought the photo 190 ms earlier over 24 starts. Asking for the wallpaper files early showed no gain in two separate series, because the photo was waiting for its decode and not for its files.
+
+If the readback fails at the end of a series, the timings are still in the TV's log. Run `starts --runs=<n> --read`, which reads the same series back without repeating the restarts.
+
+### The look must not change
+
+`node scripts/visual-diff.mjs capture <folder>` saves 73 fixed screens of the desktop preview, and `compare <before> <after>` reports every screen that differs. Capture before and after each speed change. This comparison caught a defect that no timing could show: Home tiles drawn on top of the Settings sheet.
+
+### What this engine rewards
+
+These findings were measured on that TV and are not obvious from desktop Chromium:
+
+- Script is rarely the cost. Painting and image decoding are. A 1920 by 1080 baseline JPEG takes about 65 ms to decode and a progressive one of the same size about 210 ms, and the TV forgets decoded images quickly, so anything that repaints a photo pays the decode again.
+- A gradient whose colour reads a CSS custom property is treated as changed on every restyle of its element and is repainted. Write the numbers into the gradient.
+- `visibility: hidden` throws a layer's painting away. An element that stays painted under an opaque cover keeps it, but must then be stacked below the cover explicitly.
+- While an element animates, anything stacked above it moves to a temporary layer and back, which repaints what is underneath. Raise the animating container above its neighbours.
+- A full-stage layer seen through a small moving window (the List plates, the focus lens of the Home controls) loses its painted tiles each time the window moves, unless it carries `will-change: transform`. Without the hint each press repainted two full-stage layers.
+- `img.decode()` is slow during a start. The request travels with one frame and the answer comes back two frames later. When nothing is on screen yet, put the image in place as soon as it has loaded with `decoding = "sync"`, which makes the engine hold the frame until the image is in it.
+- File data reaches the page through the main thread, so a file asked for while the main thread is busy arrives late. The interface font is asked for from the page head for that reason: asked for when the first screen was built, it arrived after the first frame and all text was painted twice.
+
 ## Optional native-profile checks
 
 `python3 -B scripts/native-home/frame-2020/check.py` checks owner-specific source preparation for the experimental LS03T profile. Adding `--dotnet <host-sdk-path>` also compiles its legacy TV targets and runs host-side policy checks with synthetic states. These checks do not call a native TV API or deploy the repackaged templates. The profile is outside the default `check:tools` command; see its [own instructions](../scripts/native-home/frame-2020/README.md).
