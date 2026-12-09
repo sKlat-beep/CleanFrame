@@ -208,9 +208,10 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 /* Each List plate shows a window onto a full-stage image that is moved to keep it registered with the photo. Without
    the hint the engine threw away the image's painted tiles on every move and painted them again, about half a second
    of work per arrow press. Tint scales the image, and a hinted layer would be shown as a scaled copy, so Tint keeps
-   the original behaviour. */
-.ph-scene .ph-field{will-change:transform}
-.m-tint .ph-scene .ph-field{will-change:auto}
+   the original behaviour. The focus lens of the Home controls is built the same way and paid the same cost on every
+   press in the controls row (about 190 ms of painting), so it carries the same hint. */
+.ph-scene .ph-field,.ut-lens .ph-field{will-change:transform}
+.m-tint .ph-scene .ph-field,.m-tint .ut-lens .ph-field{will-change:auto}
 .ph-field-img{position:absolute;left:0;top:0;width:1920px;height:1080px;max-width:none;object-fit:cover;object-position:50% 50%}
 .ph-veil{position:absolute;left:0;top:0;right:0;bottom:0;background:rgba(12,10,8,.12)}
 .tone-light .ph-veil{background:rgba(12,10,8,.2)}
