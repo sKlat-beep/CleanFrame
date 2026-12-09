@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LOCAL = path.join(ROOT, '.local');
 const OUT = path.join(LOCAL, 'perf');
-const PREFS = 'cleanframe.home.v1', FLAG = 'cleanframe.perf', LOG = 'cleanframe.perf.log.v1';
+const PREFS = 'cleanframe.home.v1', FLAG = 'cleanframe.perf', LOG = 'cleanframe.perf.log.v1', VARIANTS = 'cleanframe.perf.ab.v1';
 const KEYCODES = { left: 37, up: 38, right: 39, down: 40, ok: 13, back: 27 };
 const REMOTE_KEYS = { left: 'KEY_LEFT', up: 'KEY_UP', right: 'KEY_RIGHT', down: 'KEY_DOWN', ok: 'KEY_ENTER', back: 'KEY_RETURN', home: 'KEY_HOME' };
 
@@ -516,6 +516,7 @@ function buildAndInstall() {
   const dist = path.join(ROOT, 'dist'), unsigned = path.join(dist, 'CleanFrame-unsigned.wgt'), signedDir = path.join(dist, 'signed'), signed = path.join(dist, 'CleanFrame.wgt');
   const windows = process.platform === 'win32', env = { ...process.env };
   delete env.NoDefaultCurrentDirectoryInExePath;
+  fs.mkdirSync(dist, { recursive: true });
   const run = (file, args, timeout = 600000) => execFileSync(file, args, { encoding: 'utf8', cwd: ROOT, timeout, env, stdio: ['ignore', 'pipe', 'pipe'] });
   run(windows ? 'python' : 'python3', ['-c', "import sys; sys.path.insert(0, 'scripts'); from local_config import load_settings, ROOT; from font_assets import write_widget_archive; s = load_settings(); write_widget_archive(ROOT / 'dist' / 'CleanFrame-unsigned.wgt', root=ROOT, identity=s['identity'])"]);
   fs.rmSync(signedDir, { recursive: true, force: true });
@@ -559,6 +560,43 @@ function suiteRows(result) {
   if (result.launch) rows['launch: OK to request sent'] = value(result.launch.okToRequestMs);
   return rows;
 }
+/* One row per start from the recorder's entries: when the scripts began, when the launcher's own script began, when the
+   first screen was built and drawn, when the main thread was last busy, when the photo arrived and how long the main
+   thread was blocked in total. The first start (the restart after the log was cleared) and the last (the inspector
+   launch that reads the log) are not part of the series. */
+const START_FIELDS = ['scripts', 'main', 'built', 'frame', 'free', 'photo', 'blocked'];
+function startSeries(entries, variants, runs) {
+  const boots = entries.filter((entry) => entry.t === 'boot'), measured = boots.slice(1, -1).slice(-runs);
+  const rows = measured.map((boot) => {
+    const frame = entries.find((entry) => entry.t === 'boot-frame' && entry.b === boot.b), look = entries.find((entry) => entry.t === 'look' && entry.b === boot.b && entry.photo);
+    const long = entries.filter((entry) => entry.t === 'long' && entry.b === boot.b && entry.at < 6000), startedAt = boot.w - boot.at;
+    const variant = variants.find((item) => Math.abs(item.w - startedAt) < 400);
+    return { variant: variant ? variant.v : '', scripts: boot.scripts, main: boot.main, built: boot.at, frame: frame ? boot.at + frame.f1 : null,
+      /* Every cold start has long tasks, so a start with none recorded had them pushed out of the recorder's capped log. */
+      free: long.length ? Math.max(...long.map((entry) => entry.at + entry.d)) : null, photo: look ? look.at : null, blocked: long.length ? long.reduce((total, entry) => total + entry.d, 0) : null };
+  });
+  const summary = (list) => Object.fromEntries(START_FIELDS.map((field) => {
+    const values = list.map((row) => row[field]).filter((value) => typeof value === 'number').sort((a, b) => a - b);
+    return [field, values.length ? { median: Math.round(quantile(values, 0.5)), mean: Math.round(values.reduce((a, b) => a + b, 0) / values.length), worst: Math.round(values[values.length - 1]) } : null];
+  }));
+  const names = [...new Set(rows.map((row) => row.variant))].filter(Boolean).sort();
+  return { bootsInLog: boots.length, starts: rows.length, rows, all: summary(rows), variants: Object.fromEntries(names.map((name) => [name, { starts: rows.filter((row) => row.variant === name).length, ...summary(rows.filter((row) => row.variant === name)) }])) };
+}
+function printStarts(result) {
+  const cell = (value) => String(value === null || value === undefined ? '-' : Math.round(value)).padStart(8);
+  console.log(`${result.starts} cold starts read back (${result.bootsInLog} starts in the log). Milliseconds since the page began loading.`);
+  console.log(`${'start'.padEnd(10)}${START_FIELDS.map((field) => field.padStart(8)).join('')}`);
+  result.rows.forEach((row, index) => console.log(`${(`${index + 1} ${row.variant}`).padEnd(10)}${START_FIELDS.map((field) => cell(row[field])).join('')}`));
+  const line = (label, summary, pick) => console.log(`${label.padEnd(10)}${START_FIELDS.map((field) => cell(summary[field] && summary[field][pick])).join('')}`);
+  line('median', result.all, 'median'); line('worst', result.all, 'worst');
+  const names = Object.keys(result.variants);
+  names.forEach((name) => { line(`${name} median`, result.variants[name], 'median'); line(`${name} mean`, result.variants[name], 'mean'); });
+  if (names.length === 2) {
+    const [a, b] = names.map((name) => result.variants[name]);
+    console.log(`${`${names[1]} - ${names[0]}`.padEnd(10)}${START_FIELDS.map((field) => cell(a[field] && b[field] ? b[field].median - a[field].median : null)).join('')}   (difference of medians)`);
+    console.log(`${''.padEnd(10)}${START_FIELDS.map((field) => cell(a[field] && b[field] ? b[field].mean - a[field].mean : null)).join('')}   (difference of means)`);
+  }
+}
 function printSuite(result) {
   const rows = suiteRows(result);
   Object.keys(rows).forEach((name) => console.log(`${name.padEnd(52)} ${String(rows[name] ?? '-').padStart(10)}`));
@@ -596,6 +634,37 @@ const commands = {
     const file = path.join(OUT, `cycle-${stamp()}.json`);
     writeJson(file, record);
     console.log(`${record.length} returns to the launcher recorded in ${path.relative(ROOT, file)}.`);
+  },
+  /* A series of cold starts in a normal (non-inspector) process, read back from the app's recorder and printed per start.
+     The launcher is stopped and started back to back with nothing else in front, which keeps other apps out of the
+     numbers. With --behind=<app id> each start happens behind that app, as a return from it would; that app is stopped
+     after every return so its state is the same each time.
+     To compare two ways of starting (a change that cannot be switched while the page runs), install a test package that
+     alternates them on each start and notes which one ran under the storage key cleanframe.perf.ab.v1 (docs/testing.md
+     shows how). The starts are then also summarised per variant, so a TV that slows down during the run affects both
+     variants equally. */
+  async starts(...parts) {
+    const option = (name, fallback) => (parts.find((part) => part.startsWith(`--${name}=`)) || `--${name}=${fallback}`).split('=').slice(1).join('=');
+    const runs = Number(option('runs', 12)), gap = Number(option('gap', 12000)), behind = option('behind', '');
+    connectDevice(); launchApp(); await sleep(3000);
+    await attach();
+    await withPage((page) => page.evaluate(`localStorage.removeItem(${JSON.stringify(LOG)}); localStorage.removeItem(${JSON.stringify(VARIANTS)})`));
+    /* Stopping the launcher while it is in front makes the TV restart it by itself in a normal, non-inspector process. */
+    stopApp(); await sleep(gap);
+    for (let i = 0; i < runs; i++) {
+      if (behind) {
+        sdb(['-s', SERIAL, 'shell', '0', 'execute', behind], 30000); await sleep(8000);
+        stopApp(); await sleep(2500); launchApp(); await sleep(gap);
+        sdb(['-s', SERIAL, 'shell', '0', 'kill', behind.split('.')[0]]); await sleep(2000);
+      } else { stopApp(); launchApp(); await sleep(gap); }
+    }
+    await attach();
+    const read = await withPage(async (page) => ({ entries: (await readLog(page)).entries, variants: JSON.parse((await page.evaluate(`localStorage.getItem(${JSON.stringify(VARIANTS)})`)) || '[]') }));
+    const result = startSeries(read.entries, read.variants, runs);
+    const file = path.join(OUT, `starts-${stamp()}.json`);
+    writeJson(file, { at: new Date().toISOString(), runs, gap, behind: behind ? 'another app' : '', ...result, entries: read.entries });
+    printStarts(result);
+    console.log(`Saved ${path.relative(ROOT, file)}. The launcher is running under the inspector; run "stop" to return it to a normal process.`);
   },
   /* Builds the package from app/, signs it with the profile in .local/signing.json and installs it on the TV. */
   async install() { console.log(buildAndInstall()); },

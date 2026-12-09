@@ -7,7 +7,7 @@
      list in memory and saves it while the launcher is idle or hidden, so a measured moment never contains a save.
      Every entry is append-only: t is the kind, at is milliseconds since the page started, b is this start's boot
      number (a new number means a cold start) and w is the wall clock. docs/testing.md explains the readback. */
-  var PERF_FLAG = 'cleanframe.perf', PERF_LOG = 'cleanframe.perf.log.v1', PERF_KEEP = { key: 250, long: 100, other: 250 };
+  var PERF_FLAG = 'cleanframe.perf', PERF_LOG = 'cleanframe.perf.log.v1', PERF_KEEP = { key: 250, long: 300, other: 250 };
   var perfOn = false, perfBoot = String(Date.now()) + '-' + Math.floor(Math.random() * 1e6), perfBuf = [], perfSaveTimer = 0, perfHiddenAt = 0, perfT = {};
   try { perfOn = window.localStorage.getItem(PERF_FLAG) === '1' && !!window.performance && typeof window.performance.now === 'function'; } catch (perfError) { perfOn = false; }
   function perfNow() { return Math.round(window.performance.now() * 10) / 10; }
