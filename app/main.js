@@ -1936,13 +1936,14 @@
   function registeredMaterial(id) { return S.c.bg === 'photo' && S.c.material === 'soft' && !!wall(id); }
   function matSrc(id, material) { return 'assets/materials/' + id + (material === 'soft' ? '-study-soft.jpg' : material === 'tint' ? '-field-clear.jpg' : '-field-frost.jpg'); }
   function fieldSrc(id, material) { return 'assets/materials/' + id + (material === 'soft' ? '-field-blur.jpg' : material === 'tint' ? '-field-clear.jpg' : '-field-frost.jpg'); }
-  function makeImg(cls, src) { var im = document.createElement('img'); im.className = cls; im.alt = ''; im._src = src; im.src = src; return im; }
-  function whenReady(im, done) {
+  /* An eager image is decoded while the frame that first shows it is painted. The engine holds that frame until the image is in it. */
+  function makeImg(cls, src, eager) { var im = document.createElement('img'); im.className = cls; im.alt = ''; im._src = src; if (eager) im.decoding = 'sync'; im.src = src; return im; }
+  function whenReady(im, done, eager) {
     var fin = false, timer = setTimeout(function () { finish(!!(im.complete && im.naturalWidth)); }, document.hidden ? 20000 : 8000);
     function finish(ok) { if (fin) return; fin = true; clearTimeout(timer); done(ok); }
     function ready() {
       // Hidden TV prelaunch may suspend decode even after a valid image loads.
-      if (document.hidden || !im.decode) { finish(true); return; }
+      if (eager || document.hidden || !im.decode) { finish(true); return; }
       im.decode().then(function () { finish(true); }, function () { finish(!!(im.complete && im.naturalWidth)); });
     }
     if (im.complete) { if (im.naturalWidth) ready(); else finish(false); }
@@ -1950,19 +1951,19 @@
   }
   function swapImg(k, im) { var old = IMG[k]; if (old === im) return; im.style.cssText = old.style.cssText; if (old.id) im.id = old.id; old.parentNode.replaceChild(im, old); IMG[k] = im; }
   function bundleKey(look) { return look.wall + '|' + look.material; }
-  function loadBundle(look, token, done) {
-    var imgs = { photo: makeImg('photo', WP + look.wall + '.jpg'), bg: makeImg('sheet-bg', WP + look.wall + '-panel.jpg') }, keys, left, allOk = true;
-    imgs.mat = makeImg('mat-img', matSrc(look.wall, look.material));
-    imgs.field = makeImg('ph-field-img', fieldSrc(look.wall, look.material));
-    imgs.fieldAlt = makeImg('ph-field-img', fieldSrc(look.wall, look.material));
-    imgs.utility = makeImg('ph-field-img', fieldSrc(look.wall, look.material));
-    imgs.utilityAlt = makeImg('ph-field-img', fieldSrc(look.wall, look.material));
+  function loadBundle(look, token, done, eager) {
+    var imgs = { photo: makeImg('photo', WP + look.wall + '.jpg', eager), bg: makeImg('sheet-bg', WP + look.wall + '-panel.jpg', eager) }, keys, left, allOk = true;
+    imgs.mat = makeImg('mat-img', matSrc(look.wall, look.material), eager);
+    imgs.field = makeImg('ph-field-img', fieldSrc(look.wall, look.material), eager);
+    imgs.fieldAlt = makeImg('ph-field-img', fieldSrc(look.wall, look.material), eager);
+    imgs.utility = makeImg('ph-field-img', fieldSrc(look.wall, look.material), eager);
+    imgs.utilityAlt = makeImg('ph-field-img', fieldSrc(look.wall, look.material), eager);
     keys = Object.keys(imgs); left = keys.length;
     keys.forEach(function (k) { whenReady(imgs[k], function (ok) {
       allOk = allOk && ok;
       if (--left || token !== wallToken) return;
       done(allOk ? { key: bundleKey(look), imgs: imgs } : null);
-    }); });
+    }, eager); });
   }
   function installBundle(bundle, look, previewOnly) {
     if (bundle) {
@@ -1987,6 +1988,10 @@
   function cancelLook() { wallToken++; S.pending = null; S.wallPending = null; S.lookError = null; }
   function setLook(patch, options) {
     var opts = options || {}, changes = cleanPatch(patch), target = lookOf(S.c), k, token, needs, needsFont, changed, loadedBundle = null, imageDone, fontDone, failed = false;
+    /* The first wallpaper has nothing on screen to protect, so it is put in place as soon as its files have loaded and is
+       decoded while its frame is painted. A change of wallpaper still decodes first and swaps on the next frame. At start
+       that separate decode cost the TV about 280 ms, because its answer only arrives two frames later. */
+    var eager = !!opts.startup && !committedBundle;
     for (k in changes) if (changes.hasOwnProperty(k)) target[k] = changes[k];
     changed = Object.keys(target).some(function (key) { return target[key] !== S.c[key]; });
     cancelLook(); S.err = null; token = wallToken;
@@ -2023,7 +2028,7 @@
     }
     function complete() {
       if (!imageDone || !fontDone || failed || token !== wallToken) return;
-      if (document.hidden) { finish(loadedBundle); return; }
+      if (eager || document.hidden) { finish(loadedBundle); return; }
       window.requestAnimationFrame(function () { if (!failed && token === wallToken) finish(loadedBundle); });
     }
     needs = target.bg === 'photo' && S.bundleKey !== bundleKey(target) && (!S.shown || S.shown.bg !== 'photo' || target.wall !== S.c.wall || materialApplies(target));
@@ -2035,7 +2040,7 @@
       loadBundle(target, token, function (bundle) {
         if (!bundle) { fail('load'); return; }
         loadedBundle = bundle; imageDone = true; complete();
-      });
+      }, eager);
     }
     if (needsFont) ensureFont(target.font, function (ok, reason) {
       if (!ok) { fail('font', reason); return; }

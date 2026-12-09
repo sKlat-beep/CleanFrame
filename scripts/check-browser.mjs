@@ -559,6 +559,19 @@ try {
       }
     }
   });
+  await run('The first wallpaper is put in place as soon as its files load', async () => {
+    // At start nothing is on screen to protect, so the first wallpaper skips the separate decode that a change of wallpaper keeps.
+    await page({}, async p => { await p.addInitScript(() => {
+      const decode = HTMLImageElement.prototype.decode; window.__decodes = 0;
+      HTMLImageElement.prototype.decode = function () { window.__decodes++; return decode.call(this); };
+    }); });
+    const photo = () => current.evaluate(() => { const im = document.getElementById('photo'); return { decodes: window.__decodes, mode: im.decoding, shown: im.naturalWidth > 0 }; });
+    const first = await photo();
+    check('The first wallpaper waits for no separate decode and is decoded with its frame', first.decodes === 0 && first.mode === 'sync' && first.shown, first);
+    await look({ wall: walls[1].id });
+    const next = await photo();
+    check('A change of wallpaper still decodes before it swaps', next.decodes >= 7 && next.mode !== 'sync' && next.shown, next);
+  });
   await run('TV pages draw before they read the TV', async () => {
     const text = () => current.locator('#stage').innerText();
     const count = () => current.evaluate(() => {
