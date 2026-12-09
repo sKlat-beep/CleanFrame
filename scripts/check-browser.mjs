@@ -542,6 +542,23 @@ try {
     await closePage(); await page({ mock: false }); await group('samsung'); await act('samsung.network'); await current.waitForSelector('[data-action="panel.retry"]:not(.is-disabled)');
     check('Browser preview says the TV is needed', (await text()).includes('Open CleanFrame on the TV'));
   });
+  await run('An open sheet covers Home completely', async () => {
+    // Home stays painted under a sheet so that leaving the sheet needs no repaint. Nothing of Home may show through or above the sheet.
+    const shot = async () => { await current.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))); await current.waitForTimeout(350); return current.screenshot(); };
+    await page();
+    for (const layout of ['grid', 'dock', 'list']) {
+      await scene('home'); await look({ layout });
+      for (const sheet of ['settings', 'apps', 'editor']) {
+        await scene(sheet);
+        const painted = await shot();
+        await current.addStyleTag({ content: '#home{visibility:hidden!important}' });
+        const without = await shot();
+        await current.evaluate(() => document.head.removeChild(document.head.lastElementChild));
+        check(layout + ': Home adds no pixels to the ' + sheet + ' sheet', painted.equals(without), { layout, sheet, bytes: [painted.length, without.length] });
+        check(layout + ': Home has no rendered focus under the ' + sheet + ' sheet', (await call('where')).focusCount === 1, await call('where'));
+      }
+    }
+  });
   await run('TV pages draw before they read the TV', async () => {
     const text = () => current.locator('#stage').innerText();
     const count = () => current.evaluate(() => {

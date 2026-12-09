@@ -25,10 +25,9 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 .home{position:absolute;left:0;top:0;width:1920px;height:1080px}
 /* The photo and its overlays keep their own layer. On the stage layer they were repainted with every change to the
    interface drawn over them, and the TV, which paints in software, had often evicted the decoded photo by then and
-   spent about 280 ms decoding it again. The small Home preview behind Settings pages keeps the original painting,
-   because a hinted layer would be shown there as a scaled-down copy. */
+   spent about 280 ms decoding it again. The small Home preview behind Settings pages shows this same layer scaled
+   down: painting the photo again at preview size meant another decode of the photo each time a page opened. */
 .bg{position:absolute;left:0;top:0;width:1920px;height:1080px;will-change:transform}
-.at-appearance .bg,.at-wallpaper .bg{will-change:auto}
 .photo{position:absolute;left:0;top:0;width:1920px;height:1080px;max-width:none;object-fit:cover;object-position:50% 50%}
 .scrim{position:absolute;left:0;top:560px;width:1920px;height:520px;background:linear-gradient(to bottom,rgba(4,10,12,0),rgba(4,10,12,.42) 70%,rgba(4,10,12,.52))}
 .shade{position:absolute;left:0;top:0;width:1920px;height:300px;background:linear-gradient(to bottom,rgba(4,10,12,.32),rgba(4,10,12,.14) 150px,rgba(4,10,12,0))}
@@ -37,9 +36,11 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 .tone-light .ut-dim{background:radial-gradient(ellipse 640px 240px at 1620px 104px,rgba(10,8,6,.30),rgba(10,8,6,0))}
 .bg-photo .ut-dim{display:block}
 .bg-dark .bg,.bg-light .bg{display:none}
-/* A sheet is opaque and covers the stage, so the photo layer stays as it is underneath: hiding it made the engine
-   throw its painting away and paint it again on the way back to Home. */
-.is-sheet .home{visibility:hidden}
+/* A sheet is opaque and covers the stage, so Home and the photo stay painted underneath it: hiding them made the
+   engine throw their painting away and paint it again on the way back to Home. Home takes no pointer input meanwhile,
+   and the sheet is stacked above everything in Home (the highest there is 5) and below the status line (7). */
+.is-sheet .home{pointer-events:none}
+.is-sheet .sheet{z-index:6}
 
 /* Caption: the clock, or the name of the mode Home is in */
 .caption{position:absolute;left:140px;top:72px;display:flex;flex-direction:column;max-width:1040px}
@@ -251,8 +252,11 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 .bg-dark .sheet-bg,.bg-light .sheet-bg,.bg-dark .sheet-veil,.bg-light .sheet-veil{display:none}
 .at-appearance .sheet,.at-wallpaper .sheet{z-index:1}
 .bg-photo.m-tint .sheet{--plate:rgba(14,12,10,.42);--lift:rgba(14,12,10,.62);--plate-edge:none}
-.sheet-bg{position:absolute;left:0;top:0;width:1920px;height:1080px;max-width:none;object-fit:cover}
-.sheet-veil{position:absolute;left:0;top:0;width:1920px;height:1080px;background:rgba(8,12,14,.42)}
+/* The Settings background is a small image stretched over the stage, which the TV paints slowly. On its own layer it is
+   painted once; on the layer of the rows it was painted again with every focus move and every page change. The veil
+   gets a layer too, so the rows are the only thing left on the layer that changes. */
+.sheet-bg{position:absolute;left:0;top:0;width:1920px;height:1080px;max-width:none;object-fit:cover;will-change:transform}
+.sheet-veil{position:absolute;left:0;top:0;width:1920px;height:1080px;background:rgba(8,12,14,.42);will-change:transform}
 .view{position:absolute;left:0;top:0;width:1920px;height:1080px}
 .s-title{position:absolute;left:140px;top:72px;font-size:56px;line-height:64px;font-weight:500;letter-spacing:-1.6px;white-space:nowrap}
 .s-sub{position:absolute;left:140px;top:148px;max-width:1080px;font-size:30px;line-height:40px;font-weight:500;letter-spacing:-.2px;color:var(--mute)}
@@ -394,7 +398,7 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 }
 
 /* ---------- Unified appearance ---------- */
-.stage{--mute:rgba(246,241,231,.76);--faint:rgba(246,241,231,.58);--line:rgba(246,241,231,.18);--knock:#1d1a16;--solid-mute:rgba(29,26,22,.68);--solid-warn:#8a4b00;--ink:#f6f1e7;--ground:#0d0d0d;--tr-ink:var(--ink);--br-ink:var(--ink);--tr-rest:.62;--br-rest:.62;--tr-peer:.434;--br-peer:.434;--tr-a:.20;--tr-b:.12;--br-a:.20;--br-b:.12;--tr-under:rgba(14,10,6,.38);--br-under:rgba(14,10,6,.38);--tr-shadow:0 1px 2px rgba(14,10,6,.4),0 2px 8px rgba(14,10,6,.24);--br-shadow:var(--tr-shadow);background:var(--ground)}
+.stage{--mute:rgba(246,241,231,.76);--faint:rgba(246,241,231,.58);--line:rgba(246,241,231,.18);--knock:#1d1a16;--solid-mute:rgba(29,26,22,.68);--solid-warn:#8a4b00;--ink:#f6f1e7;--ground:#0d0d0d;--tr-ink:var(--ink);--br-ink:var(--ink);--tr-rest:.62;--br-rest:.62;--tr-peer:.434;--br-peer:.434;--tr-under:rgba(14,10,6,.38);--br-under:rgba(14,10,6,.38);--tr-shadow:0 1px 2px rgba(14,10,6,.4),0 2px 8px rgba(14,10,6,.24);--br-shadow:var(--tr-shadow);background:var(--ground)}
 .bg-light{--mute:rgba(29,26,22,.70);--faint:rgba(29,26,22,.52);--line:rgba(29,26,22,.14);--knock:#f2efe8;--solid-mute:rgba(242,239,232,.72);--solid-warn:#e8b36a;--ground:#f2efe8;--ink:#1d1a16;--warn:#8a4b00;--solid:#1d1a16;--solid-ink:#f2efe8;--plate:rgba(29,26,22,.07);--plate-edge:none;--lift:rgba(29,26,22,.13);--tr-peer:.52;--br-peer:.52}
 .bg-dark{--mute:rgba(246,241,231,.72);--faint:rgba(246,241,231,.50);--line:rgba(246,241,231,.14);--knock:#0d0d0d;--solid-mute:rgba(29,26,22,.68);--solid-warn:#8a4b00;--warn:#e8b36a;--plate:rgba(246,241,231,.08);--plate-edge:inset 0 1px 0 rgba(255,250,240,.1);--lift:rgba(246,241,231,.15)}
 .scene{position:absolute;left:0;top:0;width:1920px;height:1080px;background:var(--ground);overflow:hidden;transform-origin:0 0}
@@ -452,16 +456,25 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 .bg-photo.f-type .tile.k-ph .tile-content{opacity:.5}
 /* Region classes are an offline classification, never runtime pixel sampling. */
 .bg-photo{--tr-rest:.66;--br-rest:.66;--tr-peer:.46;--br-peer:.46}
-.bg-photo.tone-light{--tr-a:.30;--tr-b:.18;--br-a:.30;--br-b:.18}
-.bg-photo.tr-mist{--tr-ink:#fffbf4;--tr-rest:.90;--tr-peer:.74;--tr-a:.34;--tr-b:.20;--tr-under:rgba(14,10,6,.48)}
-.bg-photo.br-mist{--br-ink:#fffbf4;--br-rest:.88;--br-peer:.74;--br-a:.34;--br-b:.20;--br-under:rgba(14,10,6,.48)}
+.bg-photo.tr-mist{--tr-ink:#fffbf4;--tr-rest:.90;--tr-peer:.74;--tr-under:rgba(14,10,6,.48)}
+.bg-photo.br-mist{--br-ink:#fffbf4;--br-rest:.88;--br-peer:.74;--br-under:rgba(14,10,6,.48)}
 .bg-photo.tr-dark{--tr-ink:#211a13;--tr-rest:.80;--tr-peer:.62;--tr-under:rgba(255,248,236,.24);--tr-shadow:0 1px 2px rgba(255,248,236,.24)}
 .bg-photo.br-dark{--br-ink:#211a13;--br-rest:.80;--br-peer:.62;--br-under:rgba(255,248,236,.24);--br-shadow:0 1px 2px rgba(255,248,236,.24)}
-.bg-photo.tone-light.tr-mist{--tr-a:.44;--tr-b:.28}
 /* Each glow is boxed to the part of its ellipse that is on the stage, with the centre restated inside that box. A radial
-   gradient is painted in software on the TV, so a full-stage box cost about 0.9 s on every full repaint for the same pixels. */
-.ut-tr{left:600px;top:0;width:1320px;height:364px;background:radial-gradient(ellipse 900px 260px at 900px 104px,rgba(10,8,6,var(--tr-a)),rgba(10,8,6,var(--tr-b)) 55%,rgba(10,8,6,0))!important}
-.ut-br{left:660px;top:618px;width:1260px;height:462px;background:radial-gradient(ellipse 900px 260px at 900px 260px,rgba(10,8,6,var(--br-a)),rgba(10,8,6,var(--br-b)) 55%,rgba(10,8,6,0))!important}
+   gradient is painted in software on the TV, so a full-stage box cost about 0.9 s on every full repaint for the same pixels.
+   The strength of each glow is written out per wallpaper class instead of through a custom property: the TV's engine builds
+   a new gradient whenever a rule that reads a custom property is restyled, takes it for a changed background and repaints
+   the glow (about 240 ms, plus a fresh decode of the photo under it) although nothing changed. The rules that follow keep
+   the order and weight the custom properties had: light tone, then mist, then both, then the fixed high level. */
+.ut-tr{left:600px;top:0;width:1320px;height:364px;background:radial-gradient(ellipse 900px 260px at 900px 104px,rgba(10,8,6,.20),rgba(10,8,6,.12) 55%,rgba(10,8,6,0))!important}
+.ut-br{left:660px;top:618px;width:1260px;height:462px;background:radial-gradient(ellipse 900px 260px at 900px 260px,rgba(10,8,6,.20),rgba(10,8,6,.12) 55%,rgba(10,8,6,0))!important}
+.tone-light .ut-tr{background:radial-gradient(ellipse 900px 260px at 900px 104px,rgba(10,8,6,.30),rgba(10,8,6,.18) 55%,rgba(10,8,6,0))!important}
+.tone-light .ut-br{background:radial-gradient(ellipse 900px 260px at 900px 260px,rgba(10,8,6,.30),rgba(10,8,6,.18) 55%,rgba(10,8,6,0))!important}
+.tr-mist .ut-tr{background:radial-gradient(ellipse 900px 260px at 900px 104px,rgba(10,8,6,.34),rgba(10,8,6,.20) 55%,rgba(10,8,6,0))!important}
+.br-mist .ut-br{background:radial-gradient(ellipse 900px 260px at 900px 260px,rgba(10,8,6,.34),rgba(10,8,6,.20) 55%,rgba(10,8,6,0))!important}
+.tone-light.tr-mist .ut-tr{background:radial-gradient(ellipse 900px 260px at 900px 104px,rgba(10,8,6,.44),rgba(10,8,6,.28) 55%,rgba(10,8,6,0))!important}
+.bg-photo.ink-tr-mist-high .ut-tr{background:radial-gradient(ellipse 900px 260px at 900px 104px,rgba(10,8,6,.44),rgba(10,8,6,.28) 55%,rgba(10,8,6,0))!important}
+.bg-photo.ink-br-mist-high .ut-br{background:radial-gradient(ellipse 900px 260px at 900px 260px,rgba(10,8,6,.44),rgba(10,8,6,.28) 55%,rgba(10,8,6,0))!important}
 .tr-dark .ut-tr,.br-dark .ut-br,.l-dock .ut-br,.l-grid .ut-br{display:none}
 .bg-photo.l-list .caption{color:var(--tr-ink)}
 .bg-photo.l-list .caption .clock,.bg-photo.l-list .caption .cap-title,.bg-photo.l-list .caption .cap-line{color:var(--tr-ink);text-shadow:var(--tr-shadow)}
@@ -494,8 +507,6 @@ html,body{width:100%;height:100%;overflow:hidden;background:#000}
 .has-adaptive-ink .quiet-utils.is-awake .u{color:var(--u-peer-ink)}
 .has-adaptive-ink .quiet-utils .u.is-focus{color:var(--u-ink)}
 /* Fixed regional support levels are resolved offline with each photo. */
-.bg-photo.ink-tr-mist-high{--tr-a:.44!important;--tr-b:.28!important}
-.bg-photo.ink-br-mist-high{--br-a:.44!important;--br-b:.28!important}
 .bg-photo.l-dock.ink-tl-mist-high .shade,.bg-photo.l-grid.ink-tl-mist-high .shade{background:radial-gradient(ellipse 560px 200px at 188px 104px,rgba(10,8,6,.44),rgba(10,8,6,.28) 55%,rgba(10,8,6,0)),linear-gradient(to bottom,rgba(4,10,12,.32),rgba(4,10,12,.14) 150px,rgba(4,10,12,0))!important}
 .bg-photo.l-dock.ink-tl-dark-halo .shade,.bg-photo.l-grid.ink-tl-dark-halo .shade{display:block!important;background:radial-gradient(ellipse 560px 200px at 188px 104px,rgba(255,252,248,.12),rgba(255,252,248,.06) 55%,rgba(255,252,248,0))!important}
 .bg-photo.ink-tr-dark-halo .ut-tr{display:block;background:radial-gradient(ellipse 900px 260px at 900px 104px,rgba(255,252,248,.12),rgba(255,252,248,.06) 55%,rgba(255,252,248,0))!important}

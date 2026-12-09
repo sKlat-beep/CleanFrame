@@ -2111,7 +2111,9 @@
     stage.style.left = ((window.innerWidth - 1920 * scale) / 2) + 'px';
     stage.style.top = ((window.innerHeight - 1080 * scale) / 2) + 'px';
   }
+  // Home stays painted under an open sheet, which covers it completely, so nothing in Home counts as shown then.
   function renderedAction(el) {
+    if (!sheetView.hidden && homeEl.contains(el)) return false;
     return el.getClientRects().length > 0 && window.getComputedStyle(el).visibility !== 'hidden';
   }
   function focusedAction() {
